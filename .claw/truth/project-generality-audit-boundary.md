@@ -1,14 +1,26 @@
 ﻿# 通用编辑器的项目归属与知识迁回边界
 
-后续读取优化、依赖加载竞态修复及已激活 v2 前向升级已获批准，正式完成 generation 4；快照与验证限制见[读取优化与激活边界](./data-loading-candidate-and-v2-forward-upgrade-boundary.md)。共享安装的非空发布为全部受保护 root 生成本次交付 selection，包括 policy 不变的纯前端发布。下文 G3 的 generation 1 是首次激活阶段，不代表当前代次；原证明与历史闭锁继续保留。
+后续读取优化、依赖加载竞态修复及已激活 v2 前向升级已获批准并交付；后续代次与验证快照见[读取优化与激活边界](./data-loading-candidate-and-v2-forward-upgrade-boundary.md)。受控 authority 交付为全部受保护 root 生成本次 selection，包括 policy 不变的纯前端发布。下文 G3 的 generation 1 是首次激活阶段，不代表当前代次；2026-11-13 普通编辑解耦没有更新 authority，原证明与历史闭锁继续保留。
 
 <!-- document-state: current -->
 <!-- state: current -->
 ## Current behavior
 
-## Current behavior
-
 Data Editor 维护 JSON/CSV、声明式 capability/文档合同、关联与嵌套编辑、共享/个人配置分层、自动化、保存并发、发布和历史非重放的通用引擎。项目拥有业务规则、字段、视图、合同声明和设计知识；中立默认不注入项目主键、关联或反向关联，默认测试夹具不从相邻业务项目读取。
+
+### 普通编辑与自动化的当前边界（2026-11-13）
+
+普通启动、服务状态、本机项目 registry、JSON/CSV 手动保存、三类视图配置和名称登记不再依赖 deployment catalog、历史证明或 deployment selection。缺失、空、有效和损坏 authority 的项目均已覆盖隔离 HTTP 保存验收；无需先初始化 authority。普通保存仍执行字段权限、文档合同、ETag/CAS、配置 permit、精确写集、原子落盘和真实写者互斥。固定 authority 命名空间、项目元数据及自定义 runtime 继续排除在普通文档目标之外。
+
+磁盘旧任务仅为证据，不恢复当前执行资格；启动与后台轮询不再恢复重跑旧自动化。接纳进程按规范化物理 root/runId 唯一持有当前资格，覆盖 HTTP、独立 CLI、publication、直接状态写入、最终 commit、父子 run、候选日志复用、artifact 和实际进程启动。旧 runId 不能重新接纳，artifact 当前资格绑定内容摘要，迟到结果不能借新父子关系或旧产物继续写回。
+
+普通文档提交锁内独立检查真实写者：终态结果不等于写入预约已结清，未结清 reservation 与全部 continuation owner 均需核对。身份以 PID 和 creationTime 区分，无法确认存活状态时保守阻塞相关资源，不把旧记录存在本身当作阻塞。历史业务 outcome 不因解除普通保存阻塞改成成功。
+
+deployment authority 继续拥有相关自动化及显式交付管理，原始证明原字节保留；本次代码变化未升级或重签真实 authority，相关自动化可能因交付摘要漂移继续暂停。主服务与 bridge 的受控交付验收必须显式传入 `--deployment-verification`，日常启动不自动进入该维护模式。
+
+实现 owner：`src/ordinary-editing-admission.mjs` 负责普通目标准入；`server.mjs`、`src/configuration-save-service.mjs` 接入文档及配置保存；`src/current-automation-runs.mjs` 负责进程资格、artifact 摘要和写者身份；`src/publication-window-runtime.mjs`、`src/historical-disposition.mjs` 及自动化效果入口消费资格。通用 `src/atomic-file.mjs` 只负责耐久 I/O。
+
+验收快照：最新针对性测试 75/75、authority 管理 26/26、真实主服务/bridge 显式交付验收 1/1，通过 typecheck、build 和 diff 检查。初次全量 1340 项中 1067 通过、273 失败，后续局部修正后未全量复跑，不能表述为全绿，也未完成另一台真实电脑验收。详细证据及剩余测试隔离/旧合同迁移见[实施与验证记录](C:/Code/data-editor/docs/records/2026-11-13-换机直接编辑实施与验证记录.md)。
 
 G3 已激活原生 Profile 目录的 history authority generation 1。证明读取、反别名检查、原 ledger/registration/anchor/evidence、不可变对象和12旧运行闭锁保持；知识迁回不选择或改写任何部署信任源。激活后失败只允许保留最新输入的前向修复，不回滚 catalog 或启用旧 reader。
 

@@ -12,11 +12,17 @@ npm install
 npm run build
 ```
 
-## 本机历史保护存储
+## 换电脑使用
 
-Windows x64 交付包含固定的原生 Known Folder 定位器。历史保护的可信存储固定为当前账户 OS `FOLDERID_Profile` 下的 `.data-editor/deployment-authority`，避免 AppData 新建目录在 Windows 包宿主中重定向为包私有副本；不读取 `USERPROFILE` 环境变量。该位置独立于项目 registry、`DATA_EDITOR_HOME`、项目配置及调用包身份。store 保留读取前、创建后和激活时的反别名检查，不会自动接受重定向目标。运行时缺失或损坏时拒绝写入和自动化，不会回退读取源码旧配置或另一个库；旧位置存在内容时须先审阅专门迁移，禁止自动合并或初始化掩盖旧保护。
+安装并构建后，运行 `npm run open -- --project <项目绝对路径>` 即可打开项目。普通浏览、JSON/CSV 编辑保存和视图配置保存不需要 deployment authority，也不需要从旧电脑迁移部署证明或执行空初始化。
 
-仅对没有既有保护材料的全新安装，显式初始化空目录：
+旧的未完成自动化只保留记录，不会在启动、后台轮询或打开项目时恢复或重跑。服务重启后，旧任务及其迟到结果不能获得当前执行资格。缺少有效历史保护材料时，仅相关自动化操作暂停，普通编辑仍可用。文档冲突、字段权限、数据合同和真实活跃写者的互斥检查继续生效。
+
+## 自动化的本机历史保护存储
+
+Windows x64 交付包含固定的原生 Known Folder 定位器。历史保护的可信存储固定为当前账户 OS `FOLDERID_Profile` 下的 `.data-editor/deployment-authority`，避免 AppData 新建目录在 Windows 包宿主中重定向为包私有副本；不读取 `USERPROFILE` 环境变量。该位置独立于项目 registry、`DATA_EDITOR_HOME`、项目配置及调用包身份。store 保留读取前、创建后和激活时的反别名检查，不会自动接受重定向目标。自动化所需材料缺失、损坏或部署摘要漂移时拒绝相应自动化效果，不会回退读取源码旧配置或另一个库；旧位置存在内容时须先审阅专门迁移，禁止自动合并或初始化掩盖旧保护。普通启动、服务状态和日常编辑保存不读取 catalog 或旧证明。
+
+仅在需要配置自动化、且确认没有既有保护材料的全新部署中，管理员才可显式初始化空目录；这不是打开编辑器的安装步骤：
 
 ```powershell
 npm run authority -- init-empty --confirm-new-install
@@ -33,6 +39,8 @@ npm run authority -- verify
 `prepare` 只读当前信任存储和旧证明，输出父目录须已存在；`apply` 在锁内重算来源、代际和完整写集，精确重复执行仍会验证原件和当前工具。迁移不改业务文件、旧 ledger 或未知运行结果。原件、代码或业务前像变化时重新准备和审阅，不能手改摘要或清空 catalog。激活后验证失败应停止写者并向前修复，不能恢复旧 authority 降级保护。
 
 离线迁移没有 HTTP 管理入口。原生 helper 的重建命令为 `npm run build:authority-locator`；重建改变交付摘要，须在生成最终迁移包前完成。
+
+离线交付需要运行实例验收时，主服务与 bridge 必须显式携带 `--deployment-verification`；普通 `open` / `start` 不自动进入历史交付维护模式。该标志仅用于受控交付验收，不用于日常启动。
 
 项目技能的 `workspace-write` 明确排除系统临时目录的隐式写权限，不能因文件位于 TEMP 就越过工作根。默认 snapshot 是可计算的一次性输入副本，副本修改不会自动回拷正式数据；输出仍通过 result/proposal 提交。规则明确选择 `project-write` 时，保留所选项目根内的写能力。这两种模式都不会自动增加其他临时目录为可写项目。
 

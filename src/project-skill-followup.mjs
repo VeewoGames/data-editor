@@ -1,6 +1,7 @@
 import { withPublicationOperation, publicationIsOpen, publicationExistingOperation, publicationObserve } from './publication-window-runtime.mjs';
 import crypto from "node:crypto";
 import {withHistoricalRun,assertHistoricalRunAllowed} from './historical-disposition.mjs';
+import {assertCurrentAutomationRuns} from './current-automation-runs.mjs';
 import path from "node:path";
 import { mkdir, readFile, readdir } from "node:fs/promises";
 import { atomicWrite, exclusiveCreateLock } from "./atomic-file.mjs";
@@ -131,6 +132,7 @@ function isProcessAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
 }
 export async function resumeProjectSkillFollowup(input) {
-  const result = await withHistoricalRun(input.projectContext,[input.parentRunId],()=>publicationObserve(input.projectContext, `followup:${input.parentRunId}`, () => resumeProjectSkillFollowupImplementation(input)));
+  await assertCurrentAutomationRuns(input.projectContext,[input.parentRunId]);
+  const result = await withHistoricalRun(input.projectContext,[input.parentRunId],()=>publicationObserve(input.projectContext, input.parentRunId, () => resumeProjectSkillFollowupImplementation(input)));
   return result?.reason === 'publication_window_closed' ? {state:'deferred',code:'PUBLICATION_WINDOW_CLOSED',parentRunId:input.parentRunId} : result;
 }

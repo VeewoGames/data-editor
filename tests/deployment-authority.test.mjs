@@ -45,11 +45,11 @@ test('multi-root import uses catalog CAS and cannot overwrite another selected r
  await assertFixtureLedgerUnchanged(f);
 });
 
-test('missing catalog fails closed globally and ignores old v1 config even for unrelated paths',async t=>{
+test('missing catalog refuses automation but ordinary durable IO is independent',async t=>{
  const f=await createAuthorityFixture(t,{installed:false});
  await assert.rejects(()=>f.mod.assertHistoricalRunAllowed({projectRoot:path.join(f.directory,'unrelated')},['fresh']),{code:'HISTORY_AUTHORITY_MISSING'});
- await assert.rejects(()=>f.atomic.atomicWrite(path.join(f.directory,'outside.json'),'forbidden'),{code:'HISTORY_AUTHORITY_MISSING'});
- await assertMissing(path.join(f.directory,'outside.json'));
+ await f.atomic.atomicWrite(path.join(f.directory,'outside.json'),'ordinary');
+ assert.equal(await readFile(path.join(f.directory,'outside.json'),'utf8'),'ordinary');
  await f.store.initializeEmptyAuthority();
  await f.mod.assertHistoricalRunAllowed({projectRoot:path.join(f.directory,'unrelated')},['fresh']);
  await assert.rejects(()=>f.mod.assertHistoricalRunAllowed(f.context,['fresh']),{code:'HISTORY_DEPLOYMENT_REQUIRED'});
@@ -133,7 +133,7 @@ test('apply forbids removing an unrelated selected root from the next catalog',a
 
 test('exact applied retry remains idempotent after a later legitimate author edit',async t=>{
  const f=await createAuthorityFixture(t,{installed:false}),bundle=await f.prepare();await f.apply(bundle);
- const journalFile=path.join(f.runtimeRoot,'commit-journal/later-author.json');await f.mod.withHistoricalAuthorSave(f.context,{sourceFile:f.sourceFile,journalFile},()=>f.atomic.atomicWrite(f.sourceFile,'later author input'));
+ const journalFile=path.join(f.runtimeRoot,'commit-journal/later-author.json');const author=await f.load('src/ordinary-editing-admission.mjs');await author.withOrdinaryDocumentSave(f.context,{sourceFile:f.sourceFile,journalFile},()=>f.atomic.atomicWrite(f.sourceFile,'later author input'));
  assert.equal((await f.apply(bundle)).status,'already_applied');assert.equal(await readFile(f.sourceFile,'utf8'),'later author input');await assertFixtureLedgerUnchanged(f);
 });
 
@@ -165,6 +165,7 @@ test('catalog path occupied by a directory is unverifiable rather than an absent
 
 test('actual root lock holds a newly selected root import until protected root A effect releases',async t=>{
  const f=await createAuthorityFixture(t,{installed:false,rootCount:2});await f.apply(await f.prepare(f.projects[0]));const bundle=await f.prepare(f.projects[1]);
+ await (await f.load('src/current-automation-runs.mjs')).acceptCurrentAutomationRun(f.context,'fresh-lock');
  let release,ready,applied=false,effects=0;const gate=new Promise(resolve=>release=resolve),started=new Promise(resolve=>ready=resolve);
  const effect=f.mod.withHistoricalRun(f.context,['fresh-lock'],()=>f.mod.withHistoricalScopeEffect(async()=>{ready();await gate;effects++;}));let importing;
  try{

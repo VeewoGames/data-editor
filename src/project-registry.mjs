@@ -4,6 +4,7 @@ import path from "node:path";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { atomicWrite } from "./atomic-file.mjs";
 import { withProjectProcessLock } from "./project-process-lock.mjs";
+import {assertOutsideAuthority} from './ordinary-editing-admission.mjs';
 
 export const registryVersion = 2;
 const validIdPattern = /^[a-z0-9_-]+$/;
@@ -12,6 +13,7 @@ const registryWrites = new Map();
 // Serialize the entire read/modify/write, including independent Windows servers.
 export async function withProjectRegistryLock(operation, options = {}) {
   const target = projectRegistryPath(options);
+  await assertOutsideAuthority(target);
   const key = process.platform === "win32" ? target.toLowerCase() : target;
   const previous = registryWrites.get(key) ?? Promise.resolve();
   let release;

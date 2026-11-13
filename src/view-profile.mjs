@@ -1,7 +1,7 @@
 import {readConfigurationSnapshot,verifyConfigurationWrite} from './configuration-version.mjs';
 import {normalizeProfileName} from './project-context.mjs';
 export {normalizeProfileName} from './project-context.mjs';
-import {withHistoricalConfigurationSave} from './historical-disposition.mjs';
+import {withOrdinaryConfigurationSave} from './ordinary-editing-admission.mjs';
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {atomicWrite} from './atomic-file.mjs';
@@ -34,7 +34,7 @@ export async function loadViewProfile(projectContextOrRoot, name) {
 
 export async function saveViewProfile(projectContextOrRoot, name, profile, options={}) {
  const context=createProjectContext(projectContextOrRoot);
- return withHistoricalConfigurationSave(context,{kind:'view-profile',name},target=>withConfigWrite(target,options,()=>loadViewProfile(context,name),async()=>{
+ return withOrdinaryConfigurationSave(context,{kind:'view-profile',name},(target,validate)=>withConfigWrite(target,{...options,validateAttempt:async()=>{await validate();await options.validateAttempt?.();}},()=>loadViewProfile(context,name),async()=>{
   await mkdir(path.dirname(target),{recursive:true});
   const text=JSON.stringify(serializeViewProfile(profile),null,2)+'\n';
   await atomicWrite(target,text);

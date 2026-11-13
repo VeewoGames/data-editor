@@ -1,5 +1,5 @@
 import http from "node:http";
-import {createDeploymentRuntime} from './src/deployment-runtime.mjs';
+import {createOrdinaryRuntime,createDeploymentRuntime} from './src/deployment-runtime.mjs';
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { inferDefaultProjectRoot } from "./src/default-project-root.mjs";
@@ -17,7 +17,7 @@ import { runtimeHome } from "./src/project-registry.mjs";
 const scriptRoot = path.dirname(fileURLToPath(import.meta.url));
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 const options = parseArgs(process.argv.slice(2));
-const deploymentRuntime=isMainModule?await createDeploymentRuntime('bridge',scriptRoot):{maintenance:false,refresh:async()=>false};
+const deploymentRuntime=isMainModule&&options.deploymentVerification?await createDeploymentRuntime('bridge',scriptRoot):createOrdinaryRuntime();
 let shuttingDown = false;
 let operationPromise = null;
 let currentServiceChild = null;
@@ -275,6 +275,7 @@ function parseArgs(argv) {
     else if (token === "--port") parsed.port = Number(argv[++index]);
     else if (token === "--service-port") parsed.servicePort = Number(argv[++index]);
     else if (token === "--service-mode") parsed.serviceMode = argv[++index] === "dev" ? "dev" : "static";
+    else if (token === '--deployment-verification') parsed.deploymentVerification=true;
     else if (token === "--adapter") throw new Error("--adapter is no longer supported.");
     else if (token === "--runtime-dir") parsed.runtimeDir = argv[++index];
     else if (token === "--logs-dir") parsed.logsDir = argv[++index];

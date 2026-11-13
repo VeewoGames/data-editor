@@ -8,6 +8,7 @@ import { isTerminalEntryActionState, migrateLegacyEntryActionStateRecord, normal
 import { canonicalFileIdentity } from "./canonical-file-identity.mjs";
 import { atomicWrite, exclusiveCreateLock } from "./atomic-file.mjs";
 import {withHistoricalRun,projectHistoricalRunActivity,assertHistoricalRunAllowed} from './historical-disposition.mjs';
+import {assertCurrentAutomationRuns, currentAutomationActivity} from './current-automation-runs.mjs';
 
 export function normalizeEntryActionPath(value, label) {
   const normalized = String(value ?? "").trim().replaceAll("\\", "/");
@@ -147,7 +148,8 @@ async function writeEntryActionStartedImplementation(projectContextOrRoot, runId
   return targetPath;
 }
 
-export async function advanceEntryActionPhase(projectContextOrRoot, runId, phase, details = {}) {
+export const advanceEntryActionPhase=(context,runId,phase,details={})=>withHistoricalRun(context,[runId],()=>advanceEntryActionPhaseImplementation(context,runId,phase,details));
+async function advanceEntryActionPhaseImplementation(projectContextOrRoot, runId, phase, details = {}) {
   const targetPath = entryActionStartedPath(projectContextOrRoot, runId);
   const current = await readEntryActionStarted(projectContextOrRoot, runId);
   if (activePhaseRank(phase) < activePhaseRank(current.phase)) {
@@ -290,10 +292,11 @@ export async function findActiveEntryActionRuns(projectContextOrRoot, sourcePath
       let state = { runId: handoff.runId, phase: "running", outcome: null };
       try { state = await readEntryActionResult(context, handoff.runId); }
       catch { try { state = await readEntryActionStarted(context, handoff.runId); } catch {} }
-      if (!isTerminalEntryActionState(state)) runs.push({ runId: handoff.runId, actionId: handoff?.action?.id ?? null, sourcePath: handoff?.entry?.sourcePath ?? identity?.sourcePath, phase: state.phase });
+      runs.push({ runId: handoff.runId, actionId: handoff?.action?.id ?? null, sourcePath: handoff?.entry?.sourcePath ?? identity?.sourcePath, phase: state.phase, terminal:isTerminalEntryActionState(state) });
     } catch {}
   }
-  return { canonicalFileKey: identity?.canonicalFileKey ?? null, ...await projectHistoricalRunActivity(context,runs) };
+  const activity=await currentAutomationActivity(context,runs);
+  return { canonicalFileKey: identity?.canonicalFileKey ?? null, runs:activity.runs.filter(run=>!run.terminal||run.foreignWriter),historicalRuns:activity.historicalRuns };
 }
 
 export function matchesEntryActionIdentity(handoff, identity) {

@@ -1,6 +1,6 @@
 import {readConfigurationSnapshot,verifyConfigurationWrite} from './configuration-version.mjs';
 import {sharedViewsConfigPath} from './project-context.mjs';
-import {withHistoricalConfigurationSave} from './historical-disposition.mjs';
+import {withOrdinaryConfigurationSave} from './ordinary-editing-admission.mjs';
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {atomicWrite} from './atomic-file.mjs';
@@ -33,7 +33,7 @@ export async function loadSharedViews(projectContextOrRoot) {
 
 export async function saveSharedViews(projectContextOrRoot, config, options={}) {
  const context=createProjectContext(projectContextOrRoot);
- return withHistoricalConfigurationSave(context,{kind:'shared-views'},target=>withConfigWrite(target,options,()=>loadSharedViews(context),async()=>{
+ return withOrdinaryConfigurationSave(context,{kind:'shared-views'},(target,validate)=>withConfigWrite(target,{...options,validateAttempt:async()=>{await validate();await options.validateAttempt?.();}},()=>loadSharedViews(context),async()=>{
   await mkdir(path.dirname(target),{recursive:true});
   const text=JSON.stringify(normalizeSharedViewsConfig(config),null,2)+'\n';
   await atomicWrite(target,text);

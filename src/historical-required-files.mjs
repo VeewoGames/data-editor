@@ -25,7 +25,9 @@ export const managedHistoryRequiredDeploymentFiles=Object.freeze([...legacyHisto
 // Protocol 2 is an immutable historical minimum, not the current release set.
 export const protocol2ManagedHistoryRequiredDeploymentFiles=managedHistoryRequiredDeploymentFiles;
 const upgradeEntryFiles=Object.freeze([...managedHistoryRequiredDeploymentFiles,
- 'src/current-configuration-store.mjs','src/atomic-file-core.mjs','src/current-configuration-policy.mjs','src/current-configuration-target.mjs','src/current-configuration-admission.mjs',
+ 'src/current-automation-runs.mjs',
+ 'src/ordinary-editing-admission.mjs',
+ 'src/current-configuration-store.mjs','src/atomic-file-core.mjs','src/current-configuration-admission.mjs',
  'src/file-service.mjs','src/project-capability-registry.mjs','src/project-process-service.mjs','src/service-process-identity.mjs',
  'src/project-readiness.mjs','src/read-request-context.mjs','src/config-write-precondition.mjs','src/view-config.mjs','src/shared-views.mjs','src/view-profile.mjs',
  'src/document-service.mjs','src/model/backlink-lookup.mjs','src/model/maintenance-lookup.mjs','src/model/relation-lookup.mjs','src/path-migration.mjs',

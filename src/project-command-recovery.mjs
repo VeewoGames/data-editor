@@ -1,4 +1,5 @@
 import {assertHistoricalRunAllowed} from './historical-disposition.mjs';
+import {assertCurrentAutomationRuns} from './current-automation-runs.mjs';
 import { publicationStart, publicationSubmit, publicationRecovery, publicationExistingOperation, publicationConfigWrite, publicationObserve, publicationIsOpen } from './publication-window-runtime.mjs';
 import path from "node:path";
 import { readFile } from "node:fs/promises";
@@ -122,4 +123,7 @@ async function interrupted(context, handoff) {
   await publishEntryActionResultIdempotently(context, handoff.runId, { version: 2, runId: handoff.runId, actionId: handoff.action.id, phase: "terminal", outcome: "failed", message: "生成服务已中断，编辑内容已保留，请重新生成正式描述。" });
 }
 
-export const recoverProjectCommandRun = async (context, runId, coordinator, options = {}) => options.observer ? publicationObserve(context,runId,() => recoverProjectCommandRunImplementation(context,runId,coordinator)) : publicationRecovery(input => recoverProjectCommandRunImplementation(context,runId,input.documentCommitCoordinator))({projectContext:context,runId,documentCommitCoordinator:coordinator});
+export const recoverProjectCommandRun = async (context, runId, coordinator, options = {}) => {
+ await assertCurrentAutomationRuns(context,[runId]);
+ return options.observer ? publicationObserve(context,runId,() => recoverProjectCommandRunImplementation(context,runId,coordinator)) : publicationRecovery(input => recoverProjectCommandRunImplementation(context,runId,input.documentCommitCoordinator))({projectContext:context,runId,documentCommitCoordinator:coordinator});
+};

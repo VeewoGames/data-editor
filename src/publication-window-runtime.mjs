@@ -7,6 +7,7 @@ import { inspectPublicationWindow, mutatePublication, publicationBinding, public
 import { createDocumentCommitCoordinator } from './document-commit-coordinator.mjs';
 import {readServiceProcessIdentity} from './service-process-identity.mjs';
 import {readFile} from 'node:fs/promises';
+import {acceptCurrentAutomationRun, assertCurrentAutomationRuns, assertCurrentAutomationFileRun, isCurrentAutomationRun, revokeCurrentAutomationRun} from './current-automation-runs.mjs';
 
 const scope = new AsyncLocalStorage();
 let ownProcess;
@@ -17,6 +18,12 @@ export async function withPublicationOperation(context, options, operation) {
   const binding = await publicationBinding(context);
   const parent = scope.getStore();
   const runId = options.runId ?? crypto.randomUUID();
+  let newlyAccepted=false;
+  if(options.mode==='new'||options.mode==='config') {
+    await acceptCurrentAutomationRun(context,runId,options.relatedRunIds??[]);
+    newlyAccepted=true;
+  } else await assertCurrentAutomationRuns(context,[runId,...(options.relatedRunIds??[])]);
+  try {
   const inherited = !options.fork && parent?.key === binding.key && parent.runId === runId && options.mode !== 'new' && !(parent.mode==='observe'&&options.mode!=='observe');
   // Observations do not authorize new work. Every independent mutating admission
   // rechecks the complete historical relation inventory before dispatch.
@@ -62,7 +69,7 @@ export async function withPublicationOperation(context, options, operation) {
       await savePublicationState(b,state);
     });
   };
-  return scope.run(token, async () => {
+  return await scope.run(token, async () => {
     return withHistoricalRun(context,[runId,...(options.relatedRunIds??[])],async()=>{
       let result;
       try { result = await operation(runId); }
@@ -78,6 +85,10 @@ export async function withPublicationOperation(context, options, operation) {
       return result;
     },{ownedCompletion:true});
   });
+  } catch(error) {
+    if(newlyAccepted)await revokeCurrentAutomationRun(context,runId);
+    throw error;
+  }
 }
 
 export async function assertPublicationContinuation(context) {
@@ -110,7 +121,7 @@ export function publicationStart(implementation, resolveRunId = input => input.d
   return async input => {
     const parent = scope.getStore();
     const requested = resolveRunId(input);
-    const mode = requested && parent?.runId === requested ? 'continue' : 'new';
+    const mode = requested && await isCurrentAutomationRun(input.projectContext,requested) ? 'continue' : 'new';
     return withPublicationOperation(input.projectContext, { mode, runId:requested, relatedRunIds:[input.dependencies?.parentRunId].filter(Boolean), actionId:input.request?.actionId, fork:mode === 'continue' }, runId => implementation({
       ...input, publicationRunId:runId,
       dependencies:{ ...input.dependencies, runId },
@@ -121,7 +132,7 @@ export function publicationStart(implementation, resolveRunId = input => input.d
 export function publicationSubmit(implementation, getRunId = input => input.dependencies?.runId) {
   return async input => {
     const runId = getRunId(input);
-    return withPublicationOperation(input.projectContext, { mode:runId ? 'continue':'new', runId, actionId:input.request?.actionId }, id => implementation({
+    return withPublicationOperation(input.projectContext, { mode:runId && await isCurrentAutomationRun(input.projectContext,runId) ? 'continue':'new', runId, actionId:input.request?.actionId }, id => implementation({
       ...input, dependencies:{ ...input.dependencies, runId:id },
       documentCommitCoordinator:publicationCoordinator(input.projectContext,input.documentCommitCoordinator ?? createDocumentCommitCoordinator()),
     }));
@@ -158,6 +169,7 @@ export async function assertPublicationCommitScope(context, runId) {
   const token=scope.getStore();
   const target=context??token?.context;
   if(!target)return; // Pure in-memory primitives carry no project write capability.
+  await assertCurrentAutomationRuns(target,[runId]);
   await assertHistoricalRunAllowed(target,[runId].filter(Boolean));
   const status=await inspectPublicationWindow(target);
   if(status.managed===false)return;
@@ -166,6 +178,7 @@ export async function assertPublicationCommitScope(context, runId) {
 }
 export async function assertPublicationFileCommit(file,runId) {
   if(!file)return;
+  await assertCurrentAutomationFileRun(file,[runId]);
   const physical=await realpath(file).catch(e=>e.code==='ENOENT'?path.resolve(file):Promise.reject(e));
   let dir=path.dirname(physical);
   while(true){

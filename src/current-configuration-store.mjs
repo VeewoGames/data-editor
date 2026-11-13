@@ -13,8 +13,8 @@ import {registerUserProfileName} from './user-profile-registry.mjs';
 
 const fail = (code, message) => {throw Object.assign(new Error(message), {code, status: 409});};
 
-// Server adapter: the complete current owner encloses both effects. The generic
-// library entry retains its own admission; this adapter never invokes it.
+// Server permits enclose both effects. HTTP and library writers share ordinary
+// target rules; neither uses historical deployment selection as edit admission.
 export function createCurrentConfigurationStore(options) {
   const admission = createCurrentConfigurationAdmission(options);
   return {

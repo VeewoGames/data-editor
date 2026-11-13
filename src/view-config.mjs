@@ -1,5 +1,5 @@
 import {readConfigurationSnapshot,verifyConfigurationWrite} from './configuration-version.mjs';
-import {withHistoricalConfigurationSave} from './historical-disposition.mjs';
+import {withOrdinaryConfigurationSave} from './ordinary-editing-admission.mjs';
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {atomicWrite} from './atomic-file.mjs';
@@ -30,7 +30,7 @@ export async function loadViewConfig(projectContextOrRoot) {
 
 export async function saveViewConfig(projectContextOrRoot, config, options={}) {
  const context=createProjectContext(projectContextOrRoot);
- return withHistoricalConfigurationSave(context,{kind:'view-config'},target=>withConfigWrite(target,options,()=>loadViewConfig(context),async()=>{
+ return withOrdinaryConfigurationSave(context,{kind:'view-config'},(target,validate)=>withConfigWrite(target,{...options,validateAttempt:async()=>{await validate();await options.validateAttempt?.();}},()=>loadViewConfig(context),async()=>{
   await mkdir(path.dirname(target),{recursive:true});
   const text=JSON.stringify(normalizeViewConfig(config),null,2)+'\n';
   await atomicWrite(target,text);

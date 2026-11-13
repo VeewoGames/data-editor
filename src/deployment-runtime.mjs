@@ -10,6 +10,9 @@ import {loadCatalog} from './deployment-authority-io.mjs';
 import {normalize,digest,canonical,encode,authorityError as bad} from './deployment-authority-schema.mjs';
 
 export const deploymentRuntimeProtocol=1;
+// Ordinary editor startup is independent of deployment proof and maintenance.
+// Explicit offline delivery tooling retains createDeploymentRuntime below.
+export function createOrdinaryRuntime(){return {maintenance:false,readySelections:new Map(),refresh:async()=>false,attest:()=>bad('HISTORY_UPGRADE_RUNTIME_NOT_PENDING')};}
 const exec=promisify(execFile);
 async function listening(port){
  if(process.platform!=='win32')bad('HISTORY_UPGRADE_RUNTIME_PLATFORM_UNSUPPORTED');

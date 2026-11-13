@@ -1,18 +1,13 @@
 import {createConfigurationSaveService} from "./src/configuration-save-service.mjs";
-import { serviceProcessIsAlive } from './src/service-process-identity.mjs';
-import {createDeploymentRuntime} from './src/deployment-runtime.mjs';
-import { findFencingLeaseByRunId, readCurrentFencingAdmission } from './src/fencing-lock.mjs';
-import { findExistingRecoveryClaim } from './src/entry-action-recovery.mjs';
+import {createOrdinaryRuntime,createDeploymentRuntime} from './src/deployment-runtime.mjs';
 import { createReadExecutor, checkReadRequest, withoutReadRequest } from './src/read-request-context.mjs';
-import { migrateLegacyEntryActionStateRecord } from './src/entry-action-state.mjs';
 import { createProjectReadiness } from './src/project-readiness.mjs';
-import { stat } from 'node:fs/promises';
-import { publicationObserve, publicationConfigWrite } from './src/publication-window-runtime.mjs';
+import {isTerminalEntryActionState} from './src/entry-action-state.mjs';
+import { publicationConfigWrite } from './src/publication-window-runtime.mjs';
 import { inspectPublicationWindow } from './src/publication-window-state.mjs';
 import { readGeneratedFields, assertNoGeneratedFieldInjection } from "./src/generated-fields-service.mjs";
 import { loadFieldWritePolicy, assertOrdinarySaveFieldPolicy, ordinarySaveBlockingRuns } from "./src/field-write-policy.mjs";
 import { readInlineTemplateDefinitions } from "./src/inline-template-context.mjs";
-import { recoverProjectCommandRun } from "./src/project-command-recovery.mjs";
 import { createProjectProcessService } from "./src/project-process-service.mjs";
 import { assertProjectProcessHttpSource } from "./src/project-process-http.mjs";
 import http from "node:http";
@@ -32,7 +27,6 @@ import {
   entryActionOutputPath,
   findActiveEntryActionRuns,
   findLatestEntryActionRun,
-  migrateLegacyEntryActionStateArtifacts,
   normalizeEntryActionPath,
   normalizeEntryActionRowId,
   normalizeEntryActionSourceRowIndex,
@@ -50,7 +44,8 @@ import { assertValidFieldPresentations, loadViewConfig, saveViewConfig } from ".
 import { loadSharedViews, saveSharedViews } from "./src/shared-views.mjs";
 import { clearServiceStateIfOwned } from "./src/runtime-state.mjs";
 import { createProjectContext } from "./src/project-context.mjs";
-import {withHistoricalAuthorSave,projectHistoricalRunActivity} from './src/historical-disposition.mjs';
+import {withOrdinaryDocumentSave} from './src/ordinary-editing-admission.mjs';
+import {currentAutomationActivity} from './src/current-automation-runs.mjs';
 import { addOrActivateProject, loadProjectRegistry, updateProjectDefinition, removeProject, activateProject, reorderProjects, withProjectRegistryLock } from "./src/project-registry.mjs";
 import { inferDefaultProjectRoot } from "./src/default-project-root.mjs";
 import { createProjectCapabilityRegistry, findCapabilityBindings } from "./src/project-capability-registry.mjs";
@@ -74,9 +69,7 @@ import { publishExactArtifact, readExactArtifact } from "./src/entry-action-exac
 import { entryActionHttpStatus } from "./src/entry-action-http-error.mjs";
 import { createEntryActionCreateAdapterRegistry } from "./src/entry-action-create-adapter-registry.mjs";
 import { createCandidateCreateAdmission } from "./src/entry-action-create-admission.mjs";
-import { promoteEmbeddedIdentity, recoverPendingEmbeddedIdentityPromotions } from "./src/durable-identity-coordinator.mjs";
-import { createPendingEntryActionStore } from "./src/pending-entry-action.mjs";
-import { createFencingAllocator } from "./src/fencing-lock.mjs";
+import { promoteEmbeddedIdentity } from "./src/durable-identity-coordinator.mjs";
 import { createCommitJournal } from "./src/commit-journal.mjs";
 import { executeJournaledDocumentCommit } from "./src/document-commit-executor.mjs";
 import { classifyCommitJournalRecovery } from "./src/commit-journal-recovery.mjs";
@@ -96,19 +89,13 @@ const port = Number(args.port ?? 8787);
 const bridgePort = Number(args.bridgePort ?? 8791);
 const staticRoot = args.static ? path.resolve(scriptRoot, args.static) : null;
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-const deploymentRuntime=isMainModule?await createDeploymentRuntime('main',scriptRoot):{maintenance:false,refresh:async()=>false};
+const deploymentRuntime=isMainModule&&args.deploymentVerification?await createDeploymentRuntime('main',scriptRoot):createOrdinaryRuntime();
 const execFileAsync = promisify(execFile);
 let shuttingDown = false;
 const currentConfigurationStore=isMainModule?createCurrentConfigurationStore({registryOptions,contextForProject,getRuntimeState:()=>({maintenance:deploymentRuntime.maintenance,readySelections:deploymentRuntime.readySelections,shuttingDown})}):null;
 const configurationSaves=createConfigurationSaveService({currentConfigurationStore,contextForId:projectContextForId,registryOptions,isWritable:()=>!deploymentRuntime.maintenance&&!shuttingDown,validateViewConfig:assertValidFieldPresentations});
 let initialProjectPromise = null;
-const recoverySignatures = new Map();
 const observedProjects=new Map();
-const commandRecoveryErrors=new Map();
-const closedRecoveryRuns=new Set();
-let recoveryPollRunning = false;
-let recoveryTimer=null;
-let recoveryDiscovery=Promise.resolve();
 const projectReadiness = createProjectReadiness({ prepare: prepareProject });
 const connectionShutdown = createConnectionShutdown();
 const jobSupervisor = createJobSupervisor({ toolRoot });
@@ -337,9 +324,7 @@ async function ensureInitialRegistry() {
   await initialProjectPromise;
 }
 function startNormalPreparation(){
-  if(recoveryTimer)return;
   void ensureInitialProject().catch(error=>console.error('Project preparation:',error.code??error.message));
-  recoveryTimer=setInterval(()=>{recoveryDiscovery=discoverRecoveryWork().catch(error=>console.error('Project recovery:',error.code??error.message));},5000);recoveryTimer.unref();
 }
 async function projectForId(projectId) {
   const registry=await loadProjectRegistry(registryOptions);
@@ -365,112 +350,9 @@ function scheduleProjectPreparation(project){
   void projectReadiness.ensure(project,{retry:true}).catch(error=>console.error('Project preparation:',project.id,error.code??error.message));
 }
 async function prepareProject(project) {
-  const context=contextForProject(project);
-  const observedSignature=await recoverySignature(context);
-  if(!await hasPreparationWork(project,context)){recoverySignatures.set(project.id,observedSignature);return;}
-  const result=await publicationObserve(context,`identity-recovery:${project.id}`,async()=>{
-    const capabilityState = await projectCapabilityRegistry.resolve(project);
-    const recoveredIdentities=await recoverPendingEmbeddedIdentityPromotions({
-      projectContext: context,
-      capabilityState,
-      verifyPostReplaceCandidate: async ({ sourcePath, root, format, admissionSnapshot }) => {
-        const contracts = await resolveApplicableDocumentContracts(context, sourcePath, root, format);
-        if (contracts.error) throw contracts.error;
-        assertDocumentContractPostReplace(admissionSnapshot, contracts, root);
-      },
-    });
-    if(recoveredIdentities.pending?.length)throw Object.assign(new Error('身份升级恢复尚不能确认，原内容已保留。'),{code:'IDENTITY_PROMOTION_NEEDS_RECOVERY',status:503});
-    const pendingStore = createPendingEntryActionStore({ projectContext: context });
-    const allocator = createFencingAllocator({ stateRoot: resolveInsideRoot(context.projectRoot, path.join(context.runtimeDir, "entry-action-fencing")) });
-    for (const pending of await pendingStore.list()) {
-      if (pending?.state !== "pending" || !pendingStore.isExpired(pending)) continue;
-      await allocator.cancelPromotion(pending.lease).then(() => pendingStore.write({ ...pending, state: "expired", expiredAt: new Date().toISOString() }));
-    }
-
-    await migrateLegacyEntryActionStateArtifacts(context);
-  });
-  recoverySignatures.set(project.id,observedSignature);
-  return result;
-}
-async function hasPreparationWork(project,context) {
-  const projection=await projectCapabilityRegistry.read(project);
-  if(projection.error?.code==='CAPABILITY_REFRESH_REQUIRED')return true;
-  const base=path.join(context.projectRoot,context.runtimeDir);
-  for(const dir of ['identity-promotion-journal','pending-entry-actions','entry-actions']){
-    const names=await readdir(path.join(base,dir)).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
-    for(const name of names){
-      if(!name.endsWith('.json'))continue;
-      let value;try{value=JSON.parse(await readFile(path.join(base,dir,name),'utf8'));}catch(error){if(error.code==='ENOENT'||error instanceof SyntaxError)continue;throw error;}
-      if(dir==='identity-promotion-journal'&&value.kind==='identity_promotion'&&value.stage==='intent')return true;
-      if(dir==='pending-entry-actions'&&value.state==='pending'&&createPendingEntryActionStore({projectContext:context}).isExpired(value))return true;
-      const kind=name.endsWith('.started.json')?'started':name.endsWith('.result.json')?'result':null;
-      if(dir==='entry-actions'&&kind&&migrateLegacyEntryActionStateRecord(value,kind))return true;
-    }
-  }
-  return false;
-}
-async function recoverySignature(context) {
-  const base=path.join(context.projectRoot,context.runtimeDir);
-  const rows=[];
-  for(const dir of ['identity-promotion-journal','pending-entry-actions','entry-actions']) {
-    const directory=path.join(base,dir);
-    const names=await readdir(directory).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
-    for(const name of names.sort()){
-      const info=await stat(path.join(directory,name)).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
-      if(info?.isFile())rows.push([dir,name,info.size,info.mtimeMs]);
-    }
-  }
-  for(const file of ['project.json','enrollment.json']){
-    const text=await readFile(path.join(context.projectRoot,'.data-editor',file)).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
-    rows.push([file,text===null?null:crypto.createHash('sha256').update(text).digest('hex')]);
-  }
-  return JSON.stringify(rows);
-}
-async function discoverRecoveryWork() {
-  if(recoveryPollRunning||shuttingDown)return;recoveryPollRunning=true;
-  try {
-    const registry=await loadProjectRegistry(registryOptions);
-    for(const project of registry.projects.filter(item=>observedProjects.has(item.id)||item.id===registry.activeProjectId)){
-      const context=contextForProject(project);
-      try{
-        const signature=await recoverySignature(context);
-        if(signature!==recoverySignatures.get(project.id)||projectReadiness.inspect(project).state==='initializing'){
-          projectReadiness.invalidate(project.id);
-          await projectReadiness.ensure(project,{retry:true});
-        }
-        await recoverObservedCommands(project,context);
-      }catch(error){console.error('Project recovery:',project.id,error.code??error.message);}
-    }
-  }finally{recoveryPollRunning=false;}
-}
-async function recoverObservedCommands(project,context){
-  const directory=path.join(context.projectRoot,context.runtimeDir,'entry-actions');
-  const names=await readdir(directory).catch(error=>{if(error.code==='ENOENT')return [];throw error;});
-  for(const name of names){
-    if(!name.endsWith('.json')||name.endsWith('.started.json')||name.endsWith('.result.json')||name.endsWith('.followup.json'))continue;
-    let handoff;try{handoff=JSON.parse(await readFile(path.join(directory,name),'utf8'));}catch(error){if(error.code==='ENOENT'||error instanceof SyntaxError)continue;throw error;}
-    if(handoff?.action?.execution?.kind!=='project-command'||typeof handoff.runId!=='string')continue;
-    const key=project.id+':'+handoff.runId;
-    if(closedRecoveryRuns.has(key))continue;
-    try{
-      const terminal=await readEntryActionResult(context,handoff.runId).catch(()=>null);
-      if(terminal?.phase==='terminal'){
-        const stateRoot=path.join(context.projectRoot,context.runtimeDir,'entry-action-fencing');
-        const lease=await findFencingLeaseByRunId(stateRoot,handoff.runId);
-        if(!lease){commandRecoveryErrors.delete(key);continue;}
-        const current=await readCurrentFencingAdmission(stateRoot,lease.canonicalFileKey);
-        if((!current||current.runId!==handoff.runId)&&!await findExistingRecoveryClaim(stateRoot,lease)){commandRecoveryErrors.delete(key);continue;}
-      }
-      // This predicate only avoids no-op work. Any recovery effect still enters
-      // the original full authority, fencing and publication owners below.
-      if(await serviceProcessIsAlive(handoff.projectCommand?.writer)===true)continue;
-      await recoverProjectCommandRun(context,handoff.runId,documentCommitCoordinator,{observer:true});
-      commandRecoveryErrors.delete(key);
-    }catch(error){
-      if(error.code==='HISTORY_RUN_CLOSED'){closedRecoveryRuns.add(key);if(closedRecoveryRuns.size>1024)closedRecoveryRuns.delete(closedRecoveryRuns.values().next().value);}
-      else {commandRecoveryErrors.set(key,error);if(commandRecoveryErrors.size>128)commandRecoveryErrors.delete(commandRecoveryErrors.keys().next().value);}
-    }
-  }
+  // Current capabilities are resolved on open. Old runtime records are only
+  // history; startup and polling never repair or resume their operations.
+  await projectCapabilityRegistry.resolve(project);
 }
 
 async function handleGeneratedFields(url, res) {
@@ -613,7 +495,7 @@ async function handleSave(req, res) {
       if (existing?.stage === "commit_intent") {
         assertDocumentContractPostReplace(existing.contractAdmission, documentContracts, body.root);
       }
-      await withHistoricalAuthorSave(projectContext,{sourceFile:identity.resolvedPath??identity.canonicalPath,journalFile:path.join(commitJournalDirectory(projectContext),idempotencyKey+'.json')},async()=>{
+      await withOrdinaryDocumentSave(projectContext,{sourceFile:identity.resolvedPath??identity.canonicalPath,journalFile:path.join(commitJournalDirectory(projectContext),idempotencyKey+'.json')},async()=>{
       if (existing) await resumeDocumentSaveJournal({ journal, entry: existing, currentText });
       else assertDocumentEtagUnchanged(body.documentEtag, currentText);
       const entry = existing ?? createDocumentSaveJournalEntry({ body: { ...body, idempotencyKey }, identity, currentText, text, requestDigest, documentContracts });
@@ -925,7 +807,7 @@ async function handleSubmitExactArtifact(req, res) {
   if (!project) throw Object.assign(new Error("Unknown project."), { code: "ENTRY_ACTION_PROJECT_UNKNOWN", status: 404 });
   const projectContext = await projectContextForId(project.id);
   const submitted = await submitExactArtifact(body, {
-    readArtifact: ({ artifactId }) => readExactArtifact({ projectContext, artifactId }),
+    readArtifact: ({ artifactId }) => readExactArtifact({ projectContext, artifactId,forSubmission:true }),
     submitFreshArtifact: async ({ runId, artifact, target, actionId }) => {
       let envelope;
       try { envelope = JSON.parse(artifact.content); }
@@ -965,8 +847,6 @@ async function handleLoadEntryActionResult(url, res) {
   const runId = String(url.searchParams.get("runId") ?? "").trim();
   if (!runId) throw new Error("Missing runId");
   const projectContext = contextForProject(await projectForId(url.searchParams.get('projectId')));
-  const recoveryError=commandRecoveryErrors.get(projectContext.projectId+':'+runId);
-  if(recoveryError)throw recoveryError;
   try {
     const result = await readEntryActionResult(projectContext, runId);
     sendJson(res, { ...result, artifacts: await describeEntryActionArtifacts(projectContext, runId) });
@@ -1040,9 +920,8 @@ async function handleLoadLatestEntryActionResult(url, res) {
     sourceRowIndex,
   });
   if (run?.runId) {
-    const historical=await projectHistoricalRunActivity(projectContext,[run]);
-    if(historical.historicalRuns.length){sendJson(res,{run:null,historicalRun:historical.historicalRuns[0]});return;}
-    run = await findLatestEntryActionRun(projectContext, { actionId, sourcePath, collectionPath, rowId, sourceRowIndex });
+    const historical=await currentAutomationActivity(projectContext,[run]);
+    if(!isTerminalEntryActionState(run)&&historical.historicalRuns.length){sendJson(res,{run:null,historicalRun:historical.historicalRuns[0]});return;}
   }
   sendJson(res, { run });
 }
@@ -1248,6 +1127,7 @@ function parseArgs(argv) {
     else if (argv[i] === "--port") result.port = argv[++i];
     else if (argv[i] === "--frontend-port") result.frontendPort = argv[++i];
     else if (argv[i] === "--static") result.static = argv[++i];
+    else if (argv[i] === '--deployment-verification') result.deploymentVerification=true;
     else if (argv[i] === "--tool-root") result.toolRoot = argv[++i];
     else if (argv[i] === "--bridge-port") result.bridgePort = argv[++i];
     else if (argv[i] === "--runtime-dir") result.runtimeDir = argv[++i];
@@ -1276,8 +1156,6 @@ function registerRuntimeStateCleanup() {
 async function shutdownServer(exitCode) {
   if (shuttingDown) return;
   shuttingDown = true;
-  clearInterval(recoveryTimer);
-  await recoveryDiscovery;
   await projectReadiness.settled();
   process.exitCode = exitCode;
   await configurationSaves.close().catch(()=>{});

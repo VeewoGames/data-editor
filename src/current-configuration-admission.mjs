@@ -1,13 +1,9 @@
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {withProjectRegistryLock, loadProjectRegistry} from './project-registry.mjs';
-import {withStoreDeliveryLock, authorityPhysical} from './deployment-authority-io.mjs';
-import * as schema from './deployment-authority-schema.mjs';
-import {resolveConfigurationSaveTarget} from './project-context.mjs';
-import {configurationIdentity} from './configuration-version.mjs';
+import {configurationIdentity,physicalConfigurationPath} from './configuration-version.mjs';
 import {userProfileRegistryPath} from './user-profile-registry.mjs';
-import {readCurrentConfigurationPolicy} from './current-configuration-policy.mjs';
-import {checkCurrentConfigurationTarget} from './current-configuration-target.mjs';
+import {ordinaryConfigurationTarget,assertOutsideAuthority} from './ordinary-editing-admission.mjs';
 
 const fail = (code, message) => {throw Object.assign(new Error(message ?? code), {code, status: 409});};
 const inside = (file, root) => file === root || file.startsWith(root + '/');
@@ -19,31 +15,27 @@ export function createCurrentConfigurationAdmission({registryOptions, contextFor
       if (!['view-profile','view-config','shared-views'].includes(descriptor?.kind)) fail('CONFIG_CATEGORY_REQUIRED');
       const profile = descriptor.kind === 'view-profile';
       if (options.mode && options.mode !== 'write' && !(profile && options.mode === 'register-only')) fail('CONFIG_MODE_INVALID');
-      return withProjectRegistryLock(() => withStoreDeliveryLock(async () => {
+      return withProjectRegistryLock(async () => {
         const registry = await loadProjectRegistry(registryOptions);
         const project = registry.projects.find(item => item.id === descriptor.projectId);
         if (!project) fail('CONFIG_PROJECT_CHANGED', '当前项目已移除，改动已保留。');
         const context = contextForProject(project);
-        const root = schema.normalize(await authorityPhysical(context.projectRoot));
-        const protection = await readCurrentConfigurationPolicy({projectRoot: root});
-        const io = {authorityPhysical};
-        const dependencies = {io, schema, resolveConfigurationSaveTarget};
-        const admitted = await checkCurrentConfigurationTarget(context, descriptor, dependencies, protection, {readOnly: profile && options.mode === 'register-only'});
+        const admitted = await ordinaryConfigurationTarget(context,descriptor);
+        for(const other of registry.projects){
+          if(other.id!==project.id&&inside(admitted.physicalTarget,configurationIdentity(await physicalConfigurationPath(other.root))))fail('CONFIG_PROJECT_CHANGED');
+        }
         const resourceKey = createHash('sha256').update(configurationIdentity(admitted.target)).digest('hex');
         if (options.resourceKey !== resourceKey) fail('CONFIG_RESOURCE_CHANGED');
         const namesTarget = profile ? userProfileRegistryPath(registryOptions) : null;
-        const namesIdentity = profile ? configurationIdentity(await authorityPhysical(namesTarget)) : null;
+        const namesIdentity = profile ? configurationIdentity(await physicalConfigurationPath(namesTarget)) : null;
         let active = true;
         function assertRuntime() {
           const state = getRuntimeState();
-          if (!active || state.maintenance || state.shuttingDown || protection.activeDelivery) fail('HISTORY_DEPLOYMENT_MAINTENANCE');
-          for (const item of protection.projects) {
-            if (item.protocol === 3 && state.readySelections?.get(item.root) !== item.selection) fail('CONFIG_CURRENT_SELECTION_NOT_READY');
-          }
+          if (!active || state.shuttingDown) fail('CONFIG_SERVICE_UNAVAILABLE');
         }
         async function validateConfigurationEffect() {
           assertRuntime();
-          const fresh = await checkCurrentConfigurationTarget(context, descriptor, dependencies, protection, {readOnly: profile && options.mode === 'register-only'});
+          const fresh = await ordinaryConfigurationTarget(context,descriptor);
           if (fresh.physicalTarget !== admitted.physicalTarget) fail('CONFIG_RESOURCE_CHANGED');
           await options.validateAttempt?.();
           assertRuntime();
@@ -51,24 +43,22 @@ export function createCurrentConfigurationAdmission({registryOptions, contextFor
         async function validateNamesEffect() {
           if (!profile) fail('CONFIG_NAMES_CATEGORY_REQUIRED');
           assertRuntime();
-          if (configurationIdentity(await authorityPhysical(namesTarget)) !== namesIdentity) fail('PROFILE_REGISTRY_IDENTITY_CHANGED');
+          if (configurationIdentity(await physicalConfigurationPath(namesTarget)) !== namesIdentity) fail('PROFILE_REGISTRY_IDENTITY_CHANGED');
           await (options.validateNamesAttempt ?? options.validateAttempt)?.();
           assertRuntime();
         }
         async function validateNamesWrite(target) {
           await validateNamesEffect();
           if (path.resolve(target) !== path.resolve(namesTarget)) fail('CONFIG_NAMES_TARGET_CHANGED');
-          // The default historical names writer has no project/run scope and
-          // cannot write inside an already selected protected project either.
-          if (inside(namesIdentity, configurationIdentity(protection.directory))
-            || protection.projects.some(item => inside(namesIdentity, item.root))) fail('HISTORY_CONFIGURATION_WRITESET_INVALID');
+          await assertOutsideAuthority(target);
+          if(registry.projects.some(item=>inside(namesIdentity,configurationIdentity(item.root))))fail('CONFIG_NAMES_TARGET_CHANGED');
         }
         try {
           await validateConfigurationEffect();
           return await operation({context, target: admitted.target, validateConfigurationEffect,
-            ...(profile ? {namesTarget, validateNamesEffect, validateNamesWrite} : {}), selectionStamp: protection.selectionStamp});
+            ...(profile ? {namesTarget, validateNamesEffect, validateNamesWrite} : {})});
         } finally {active = false;}
-      }), registryOptions);
+      }, registryOptions);
     },
   };
 }

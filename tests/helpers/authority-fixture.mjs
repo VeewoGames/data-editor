@@ -32,8 +32,8 @@ async function copyTool(target,authority,nativeSuffix=null){
 async function writeJson(file,value){await mkdir(path.dirname(file),{recursive:true});await writeFile(file,JSON.stringify(value));}
 async function policyFor(tool,files,businessFiles){return {contract:'managed-entry-non-replay-v1',businessFiles,deploymentFiles:await Promise.all(files.map(async file=>({path:file,digest:digest(await readFile(path.join(tool,file)))})))};}
 
-export async function createAuthorityFixture(t,{installed=true,empty=false,rootCount=1,successor=false,seed=null,nativeLocator=false}={}){
- const scratch=path.join(app,'tests/.scratch');await mkdir(scratch,{recursive:true});
+export async function createAuthorityFixture(t,{installed=true,empty=false,rootCount=1,successor=false,seed=null,nativeLocator=false,scratchRoot=process.env.DATA_EDITOR_TEST_ARTIFACT_ROOT??null}={}){
+ const scratch=scratchRoot??path.join(app,'tests/.scratch');await mkdir(scratch,{recursive:true});
  const directory=await mkdtemp(path.join(scratch,'authority-')),tool=path.join(directory,'target'),sourceTool=path.join(directory,'source');
  let authority=path.join(directory,'authority'),nativeSuffix=null,nativeOwnedRoot=null,profile=null;
  if(nativeLocator){

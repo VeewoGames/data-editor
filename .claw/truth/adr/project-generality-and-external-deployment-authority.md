@@ -1,10 +1,12 @@
 ﻿# 通用产品的项目归属与源码仓外生效证明
 
-<!-- document-state: current -->
-<!-- state: current -->
-## Current behavior
+## Context
 
-## decision
+通用编辑器需要在换电脑且没有旧部署证明时继续支持手动编辑，同时必须阻止旧自动化恢复、迟到写回及真实活跃写者冲突。历史证明的选择和管理仍属于工具交付，不能转交项目或让普通保存绕过数据合同。
+
+## Decision
+
+2026-11-13 用户批准的新边界：deployment authority 仅负责相关自动化及显式历史/交付管理，普通启动、服务状态、本机项目列表、JSON/CSV 手动保存、三类视图配置与名称登记不依赖 catalog、历史证明或部署 selection。普通写入仍校验精确目标、字段权限、文档合同、CAS、原子落盘及真实活跃写者。通用 atomic-file 只负责耐久 I/O。旧自动化记录不恢复资格，当前运行资格由接纳进程按物理root/runId唯一持有；CLI、迟到结果、旧父子关系和旧产物不能自动继续。旧证明原字节保留，不为普通编辑重签。下文将全部普通效果绑定 authority 的旧条款被本边界替代；历史保护和自动化准入部分保留。
 
 项目维护业务配置、规则知识与不可变恢复档案；Data Editor 维护通用引擎及源码仓外的受控生效证明，不新增项目专属业务判断。项目档案用于保留恢复材料，不获得选择运行时信任来源的权限。
 
@@ -15,17 +17,29 @@
 
 ### 当前实施边界
 
-已激活 v2 的后续代码交付采用[前向升级合同](./active-v2-forward-upgrade-and-read-effect-separation.md)，经明确批准已完成 generation 4；共享安装非空发布须更新全部受保护 root 的 selection，policy 不变不表示发布无影响。G3 首次激活的 generation 1 保留为历史阶段。前向交付不替代首次导入证明，原证明与历史闭锁继续保留。
+已激活 v2 的受控交付采用[前向升级合同](./active-v2-forward-upgrade-and-read-effect-separation.md)；后续代次由[激活 Truth](../data-loading-candidate-and-v2-forward-upgrade-boundary.md)维护，不以早期 generation 4 当作最新代次。共享安装非空 authority 发布须更新全部受保护 root 的 selection，policy 不变不表示发布无影响。G3 首次激活的 generation 1 保留为历史阶段。前向交付不替代首次导入证明；本次普通编辑解耦未执行 authority 交付，原证明与历史闭锁继续保留。
 
 阶段状态以[通用化归属](../project-generality-audit-boundary.md)为唯一摘要入口。下文context及before G3、候选待确认、首次激活等状态均按当时阶段阅读；不能把已激活部署带回首次导入或旧reader分支。保留FOLDERID_Profile、反别名、原证明分层、CAS及激活后前向恢复合同。当前文档承接不更改authority或旧运行闭锁。
 
 ### 继续有效的证明、效果与资格合同
 
-原始origin policy、v1 source proof与active policy分层验证，不能改写旧证明来适配新交付。管理入口持delivery→受影响root锁，重算来源与完整catalog CAS；首次导入保留未选项目不变性，已激活共享安装的前向发布则更新全部受保护root的selection。原ledger字节和旧闭锁集合不能缩小。普通效果和异步completion在各自有效owner scope重读，拒绝迟到操作，不通过取消失效检查放行。
+原始origin policy、v1 source proof与active policy分层验证，不能改写旧证明来适配新交付。管理入口持delivery→受影响root锁，重算来源与完整catalog CAS；首次导入保留未选项目不变性，已激活共享安装的前向发布则更新全部受保护root的selection。原ledger字节和旧闭锁集合不能缩小。相关自动化效果和异步completion在各自有效owner scope重读，拒绝迟到操作，不通过取消失效检查放行；普通手动保存由独立编辑准入 owner 校验，不读取历史证明。
 
 条目自动化由唯一projectSkillSandboxArgs owner同时排除隐式TMPDIR与/tmp写根，保留workspace-write、Windows backend及显式project-write；一次性输入副本不自动回拷canonical。真实CLI资格绑定正式resolver选中的CLI路径、codex.exe及兄弟code-mode-host.exe字节，同账户/环境/cwd；选择或二进制漂移必须重新验证，旧二进制仍存在不代表资格有效。
 
 真实Profile根由当前进程token原生定位，读取、创建后和激活时均拒绝别名；不接受请求、项目或环境改选authority，不扫描/自动合并旧库。当前selector已激活，仅按获准before/after CAS前向完成，未知字节或来源/catalog身份不能确认立即停止，保留最新业务/runtime/publication。首次导入、init-empty或旧reader分支不适用于已激活部署。
+
+## Alternatives
+
+- 继续要求普通编辑先迁移或初始化 authority：使日常编辑依赖历史部署，未采用。
+- 只停后台恢复但允许旧任务经 CLI、迟到提交、旧父子关系或 artifact 获得效果：隔离不完整，未采用。
+- 用磁盘恢复运行资格、重签旧证明、清空历史记录或取消真实写者互斥：改变证据身份或存在冲突写入风险，未采用。
+
+## Consequences
+
+普通编辑可独立启动并保存，自动化仍可能因当前部署证明漂移暂停；新代码可编辑不等于历史部署已升级或相关自动化已获启用。当前进程资格不跨重启恢复，旧记录和历史未知业务结果保留。普通保存仍保护固定 authority、元数据和自定义 runtime，终态任务的未结清写入预约及 continuation 仍参与互斥。
+
+交付实例验收由显式 `--deployment-verification` 开启。当前实现 owner、针对性验收与全量回归未通过的限制统一见[通用化 Truth](../project-generality-audit-boundary.md)；本次边界不授权初始化、重签或升级真实 authority。
 
 <!-- state: history -->
 ## Evolution history
@@ -67,13 +81,13 @@ status: accepted
 
 <!-- dated: 2026-10-25 -->
 <!-- state: history -->
-## adoption and implementation boundary (before G3)
+### adoption and implementation boundary (before G3)
 
 G3 前的历史状态：归属方向已采用；G0/G1 后已另行授权并完成 G2 普通副本候选及冻结包，完整 proof adapter、多 root/公共效果入口与离线 CLI 已有候选实现和隔离验证。当时正式源码仍读取工具仓内 v1 配置并包含原业务默认，正式新库未激活；旧 207 包尝试留下的空失败目录保留，新 Profile 库未创建。G2 冻结不是 G3 正式切换。当前状态与验证限制由 [项目绑定 Truth](../project-generality-audit-boundary.md) 维护。
 
 <!-- dated: 2026-10-25 -->
 <!-- state: history -->
-## activation and failure boundary
+### activation and failure boundary
 
 原始 origin policy、当前 v1 source proof 和新 active policy 分层验证，不改写旧证明来适配新交付。管理入口持 delivery→全部受影响 root 锁，重算来源、完整 catalog CAS 与未选项目不变性；原 ledger 字节和旧闭锁集合不能缩小。普通效果和异步 completion 以各自有效 owner scope 重读，不通过取消失效检查放行迟到操作。
 
@@ -83,7 +97,7 @@ G2 冻结交付与 G3 正式执行分开。CLI canonical sentinel 隔离硬门�
 
 <!-- dated: 2026-10-25 -->
 <!-- state: history -->
-## CLI writable-root and qualification decision
+### CLI writable-root and qualification decision
 
 条目自动化候选保留 `workspace-write`、Windows backend 与显式 `project-write`，由单一 `projectSkillSandboxArgs()` 固定同时排除隐式 TMPDIR 和 `/tmp` 写根。一次性输入副本可写但不自动回拷 canonical，不以提示词冒充文件权限，也不通过删除合法项目写能力关闭隔离硬门。采用组合实测结果，不外推单项配置或任意 CLI 版本的安全保证。
 
@@ -91,7 +105,7 @@ G2 冻结交付与 G3 正式执行分开。CLI canonical sentinel 隔离硬门�
 
 <!-- dated: 2026-10-25 -->
 <!-- state: history -->
-## physical identity and first-activation recovery
+### physical identity and first-activation recovery
 
 原 207 包因 LocalAppData 创建后物理路径重定向而拒绝，恢复 v1；反别名门有效，不能把失败现场 canonicalize 成新信任根。修复候选采用当前进程账户 token 的原生 `FOLDERID_Profile` 固定根，先确认根身份，再拼固定产品后缀，保留创建前后与读取时别名拒绝及认证三件套。不同宿主资格必须证明真实首次对象/catalog 创建、跨宿主冷读及同锁互斥；包检测返回值、KnownFolder flags 或纯路径推导不足以证明物理身份。运行时不扫描或迁移旧库，不接受环境、项目、请求改选 authority。
 
@@ -99,7 +113,7 @@ G2 冻结交付与 G3 正式执行分开。CLI canonical sentinel 隔离硬门�
 
 <!-- dated: 2026-10-25 -->
 <!-- state: history -->
-## production activation and remaining scope
+### production activation and remaining scope
 
 新 209 包已获独立确认并完成 G3 正式切换。真实 Profile authority generation 1、正式新 reader、通用中立默认、create-only provenance 与三份旧工具配置晚清退均已交付；旧 v1/source/origin 原始证明继续核验，旧 run 闭锁及未知业务结果语义保持。完整数量、验收与未定位的启动超时限制由 [项目绑定 Truth](../project-generality-audit-boundary.md) 维护，历史候选节不作为当前生产状态。
 

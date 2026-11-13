@@ -16,6 +16,7 @@ import { assertEntryActionResultPolicies, loadEntryActionContracts, resolveEntry
 import { candidateCreateRequestIdentity, prepareCandidateCreate } from "./entry-action-candidate-create.mjs";
 import { findAutomationEntryAction, publishEntryActionResultIdempotently, validateEntryActionTarget, writeEntryActionStarted } from "./entry-actions.mjs";
 import { createFencingAllocator } from "./fencing-lock.mjs";
+import {assertCurrentAutomationRuns} from './current-automation-runs.mjs';
 
 async function commitPreparedCandidateCreateImplementation({
   projectContext,
@@ -33,6 +34,7 @@ async function commitPreparedCandidateCreateImplementation({
   const groupJournal = createEntryActionGroupJournal({ directory: groupJournalRoot(projectContext) });
   const existing = await groupJournal.readOptional(prepared.idempotencyKey);
   if (existing) {
+    await assertCurrentAutomationRuns(projectContext,[existing.runId]);
     const evidenceDigest = crypto.createHash("sha256").update(JSON.stringify(prepared.evidence ?? []), "utf8").digest("hex");
     if (existing.operation !== "candidate_create" || existing.candidateId !== prepared.candidateId || existing.semanticDigest !== prepared.semanticDigest || existing.evidenceDigest !== evidenceDigest) fail("CANDIDATE_CREATE_IDEMPOTENCY_CONFLICT");
     if (existing.stage !== "result_published") fail("CANDIDATE_CREATE_FAILED_NEEDS_RECOVERY");
@@ -124,6 +126,7 @@ async function submitFreshCandidateCreateImplementation({
     const requestIdentity = candidateCreateRequestIdentity({ manifest, projectId: project.id, actionId, sourcePath, collectionPath, humanNotes, createContractDigest: createContract.digest });
     const existing = await createEntryActionGroupJournal({ directory: groupJournalRoot(projectContext) }).readOptional(requestIdentity.idempotencyKey);
     if (existing) {
+      await assertCurrentAutomationRuns(projectContext,[existing.runId]);
       const evidenceDigest = crypto.createHash("sha256").update(JSON.stringify(evidence), "utf8").digest("hex");
       if (existing.operation !== "candidate_create" || existing.candidateId !== requestIdentity.candidateId || existing.semanticDigest !== requestIdentity.semanticDigest || existing.evidenceDigest !== evidenceDigest) fail("CANDIDATE_CREATE_IDEMPOTENCY_CONFLICT");
       if (existing.stage !== "result_published") { keepLease = true; fail("CANDIDATE_CREATE_FAILED_NEEDS_RECOVERY"); }

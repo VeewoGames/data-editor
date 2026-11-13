@@ -23,6 +23,7 @@ async function start(t,f){
  f.onCleanup(Object.assign(async()=>{for(const child of children)if(child.exitCode===null&&child.signalCode===null){await new Promise((resolve,reject)=>{child.once('exit',resolve);child.kill();setTimeout(()=>reject(Error('fixture process still alive')),10000).unref();});}},{fixtureDeletionBarrier:true}));
  for(const role of ['main','bridge']){
   const r=f.releaseManifest.runtime,args=role==='main'?[path.join(f.tool,'server.mjs'),'--project',f.root,'--registry-home',f.registryHome,'--port',String(r.mainPort),'--bridge-port',String(r.bridgePort),'--static','dist']:[path.join(f.tool,'recovery-bridge.mjs'),'--tool-root',f.tool,'--project',f.root,'--registry-home',f.registryHome,'--port',String(r.bridgePort),'--service-port',String(r.mainPort),'--service-mode','static'];
+  args.push('--deployment-verification');
   const child=spawn(process.execPath,args,{cwd:f.tool,windowsHide:true,stdio:['ignore','pipe','pipe']});children.push(child);let output='';child.stdout.on('data',data=>output+=data);child.stderr.on('data',data=>output+=data);
   await waitHealth(child,role==='main'?r.mainPort:r.bridgePort,role==='main'?'/api/health':'/health',()=>output);
  }

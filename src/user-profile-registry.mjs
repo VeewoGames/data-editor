@@ -1,9 +1,9 @@
 import { mkdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
-import { withStoreDeliveryLock } from "./deployment-authority-io.mjs";
 import { atomicWrite } from "./atomic-file.mjs";
 import { dataEditorHome } from "./project-registry.mjs";
 import { withProjectProcessLock } from "./project-process-lock.mjs";
+import {assertOutsideAuthority} from './ordinary-editing-admission.mjs';
 
 const registryVersion = 1;
 let profileRegistryWriteQueue = Promise.resolve();
@@ -24,9 +24,7 @@ export async function loadUserProfileNames(options = {}) {
 }
 
 export function registerUserProfileName(name, options = {}) {
-  // Acquire before entering the Promise queue: a predecessor must never wait
-  // for store while a later profile holds store and waits for that predecessor.
-  return withStoreDeliveryLock(() => enqueueProfileName(name, options));
+  return enqueueProfileName(name, options);
 }
 
 function enqueueProfileName(name, options) {
@@ -43,6 +41,7 @@ function enqueueProfileName(name, options) {
         const names = normalizeNames([...current, name]);
         if (names.length === current.length && names.every((value, index) => value === current[index])) return names;
         await options.validateWrite?.(target);
+        await assertOutsideAuthority(target);
         await mkdir(path.dirname(target), { recursive: true });
         await (options.writeAtomic ?? atomicWrite)(target, `${JSON.stringify({ version: registryVersion, names }, null, 2)}\n`);
         return names;

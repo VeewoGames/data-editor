@@ -4,13 +4,13 @@
 <!-- state: current -->
 ## 当前状态
 
-读取全链路优化、依赖加载竞态修复及已激活 v2 authority 的通用前向升级入口已正式交付。最近已完成部署为配置客户端协议修复：catalog generation 9，deliveryId `81673b40122a214cf8de2f7a109bb211e39108bed2b1b7400e38d148ddfbc77c`，升级器返回 completed。沿用既有 v2 前向升级与历史保护合同。generation 5 的配置及性能样本由[大文件性能 Truth](./large-file-performance-and-configuration-autosave.md)维护，不代表当前 M1 的新测量。
+读取全链路优化、依赖加载竞态修复及已激活 v2 authority 的通用前向升级入口已正式交付。最近记录的 authority 交付为配置客户端协议修复：catalog generation 9，deliveryId `81673b40122a214cf8de2f7a109bb211e39108bed2b1b7400e38d148ddfbc77c`，升级器返回 completed；这不是 2026-11-13 普通编辑改造的新交付证明。本次普通启动与保存已独立于 authority，旧任务不再自动恢复，未升级或重签真实 authority；当前 owner 与测试限制见[通用化 Truth](./project-generality-audit-boundary.md)。generation 5 的配置及性能样本由[大文件性能 Truth](./large-file-performance-and-configuration-autosave.md)维护，不代表当前的新测量。
 
 正式 `scripts/deployment-authority.mjs` 的 prepare/apply 属于来源导入；已激活 v2 的代码交付使用独立 upgrade-prepare/upgrade-verify/upgrade-apply/upgrade-complete。首次导入、init-empty、改旧摘要或直接覆盖受保护源码均不能替代前向交付。既有生效与项目归属由[通用化 Truth](./project-generality-audit-boundary.md)维护。
 
 ## 正式行为
 
-- health 和静态资源脱离项目恢复；普通纯 GET 不等待项目准备，也不继承准备失败。readiness GET 只查看状态；启动、项目生命周期 POST、显式 retry 和后台发现负责准备；普通写入及异步 completion 仍由原 owner 锁内执行完整效果准入。
+- health 和静态资源脱离项目恢复；普通纯 GET 不等待项目准备，也不继承准备失败。readiness GET 只查看状态。旧自动化不再由启动、项目打开或后台发现恢复；普通手动写入由独立编辑 owner 校验，相关自动化及异步 completion 仍需当前进程资格和各自完整效果准入。
 - 单文件资格沿路径核验，不重扫目录。当前文档及必要模板先可用，指纹后台限流；迁移证据不完整不自动回写。
 - GET 在途共享按项目、配置、代次和新鲜性隔离，消费者各有总期限、取消及独立值；后台有界且前台优先。保存 fresh 读取绕开旧请求，迟到响应不得覆盖选择或草稿。
 - 关系和反向引用局部失败可见，设置只加载选中目标元数据，Markdown 索引不预读正文，图标失败缓存可恢复。配置迁移比较前像，冲突保留最新值。
@@ -19,7 +19,8 @@
 
 升级合同见[前向交付 ADR](./adr/active-v2-forward-upgrade-and-read-effect-separation.md)。正式实现入口包括 `server.mjs`、`src/project-readiness.mjs` 及 deployment-upgrade/deployment-delivery 模块；产品保持通用，不引入具体项目业务分支。
 
-## 当前源码构建与交付边界
+<!-- state: history -->
+## generation 9 交付与当次源码构建快照
 
 generation 9 修复前先把 HEAD 源码构建到独立输出目录，证明其入口与当时正式 dist 一致，再构建冻结候选并经原 upgrade 流程交付；因此旧 M1 阶段“源码未同步，重建必回退”的判断不再作为当前事实。正式 `dist/index.html` 现引用 `/assets/index-DPDCTlfb.js`。受保护 dist 仍不能直接用构建覆盖；应独立输出、核对当前前像与候选闭包，通过既有 prepare/verify/apply/complete 发布，不绕过 package/lock pin、catalog 或原静默门。
 

@@ -1,4 +1,5 @@
-import { publicationStart, publicationSubmit, publicationRecovery, publicationExistingOperation, publicationConfigWrite, publicationObserve, publicationIsOpen } from './publication-window-runtime.mjs';
+import { withPublicationOperation } from './publication-window-runtime.mjs';
+import {assertCurrentAutomationRuns,withCurrentArtifactPublication,assertCurrentArtifact} from './current-automation-runs.mjs';
 import crypto from "node:crypto";
 import {assertHistoricalRunAllowed,withHistoricalFileEffect} from './historical-disposition.mjs';
 import path from "node:path";
@@ -27,7 +28,7 @@ async function publishExactArtifactImplementation({ projectContext, artifactId, 
   return { artifactId, artifactDigest };
 }
 
-export async function readExactArtifact({ projectContext, artifactId }) {
+export async function readExactArtifact({ projectContext, artifactId, forSubmission=false }) {
   assertId(artifactId); const directory = root(projectContext);
   let content; let receipt;
   try {
@@ -41,6 +42,7 @@ export async function readExactArtifact({ projectContext, artifactId }) {
     if (!plain(note) || Object.keys(note).sort().join(",") !== "field,text,textDigest" || typeof note.field !== "string" || !ID.test(note.field) || typeof note.text !== "string" || !DIGEST.test(note.textDigest) || note.textDigest !== digest(note.text)) fail("EXACT_ARTIFACT_RECEIPT_INVALID");
     humanNotes = { field: note.field, text: note.text, digest: note.textDigest };
   }
+  if(forSubmission)await assertCurrentArtifact(projectContext,artifactId,content);
   return { content, humanNotes };
 }
 
@@ -65,6 +67,10 @@ async function publishImmutableFile(targetPath, content) {
 function fail(code) { throw Object.assign(new Error(code), { code, status: 409 }); }
 
 export const publishExactArtifact = async input => {
-  await assertHistoricalRunAllowed(input.projectContext,[input.runId].filter(Boolean));
-  return publicationExistingOperation(input.projectContext,input.runId,()=>publishExactArtifactImplementation(input));
+  assertId(input.artifactId);
+  if(typeof input.content!=='string')fail('EXACT_ARTIFACT_CONTENT_INVALID');
+  const runId=input.runId??(input.artifactId.startsWith('project-skill-')?input.artifactId.slice('project-skill-'.length):null);
+  if(runId)await assertCurrentAutomationRuns(input.projectContext,[runId]);
+  return withCurrentArtifactPublication(input.projectContext,input.artifactId,input.content,()=>
+    withPublicationOperation(input.projectContext,{mode:runId?'continue':'new',runId:runId??undefined},()=>publishExactArtifactImplementation(input)));
 };

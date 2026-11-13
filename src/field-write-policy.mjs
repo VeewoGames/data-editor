@@ -1,4 +1,3 @@
-import {projectHistoricalRunActivity} from './historical-disposition.mjs';
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import { buildDocumentModel, getRows } from "./document-model.mjs";
@@ -83,11 +82,10 @@ function assertSelectedRows(item, before, after) {
 /** Both the accepted run and the current declaration must explicitly opt in. */
 export async function ordinarySaveBlockingRuns(context, runs) {
   if (!runs.length) return [];
-  ({runs}=await projectHistoricalRunActivity(context,runs));
-  if (!runs.length) return [];
   const profile = await loadAutomationProfile(context);
   const blocked = [];
   for (const run of runs) {
+    if(run.foreignWriter){blocked.push(run);continue;}
     let handoff;
     try { handoff = JSON.parse(await readFile(entryActionHandoffPath(context, run.runId), "utf8")); } catch { blocked.push(run); continue; }
     const current = profile.rules.find(action => action.id === run.actionId);

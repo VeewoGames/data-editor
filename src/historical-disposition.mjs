@@ -1,4 +1,3 @@
-import {resolveConfigurationSaveTarget} from './project-context.mjs';
 import {managedHistoryRequiredDeploymentFiles} from './historical-required-files.mjs';
 import {verifyDeploymentPolicy,historySnapshot,validateReceiptEvidence} from './historical-proof.mjs';
 // Managed entry non-replay owner. Business results and external writers are separate facts.
@@ -9,6 +8,7 @@ import {readFile,realpath,stat,readdir} from 'node:fs/promises';
 import {withProjectProcessLock} from './project-process-lock.mjs';
 import {readHistoryDeployment} from './historical-deployment.mjs';
 import {readAuthoritySnapshot,assertAuthorityStamp,withAuthorityDeliveryLock,validateAuthorityLedger} from './deployment-authority-store.mjs';
+import {assertCurrentAutomationRuns,assertCurrentAutomationFileRun} from './current-automation-runs.mjs';
 
 const scope=new AsyncLocalStorage(),lockScope=new AsyncLocalStorage();
 const ID=/^[A-Za-z0-9:_-]{1,160}$/;
@@ -104,6 +104,7 @@ export async function assertHistoricalRunAllowed(context,ids=[],{fullInventory=f
 }
 function assertScopeActive(current){if(current&&current.active===false)bad(current.mode==='automation'?'HISTORY_RUN_SCOPE_EXPIRED':'HISTORY_AUTHOR_SCOPE_EXPIRED');}
 export async function withHistoricalRun(context,ids,operation,{ownedCompletion=false}={}){
+ await assertCurrentAutomationRuns(context,ids.filter(Boolean));
  const current=scope.getStore(),binding=await historyBinding(context);
  if(current&&current.active===false)bad('HISTORY_RUN_SCOPE_EXPIRED');
  if(current&&current.mode!=='automation')bad('HISTORY_AUTHOR_SCOPE_ESCALATION');
@@ -129,56 +130,25 @@ export async function assertHistoricalRecoveredRun(context,runId){
 }
 // Enclose only a synchronous spawn or bounded command dispatch, never completion.
 export async function withHistoricalScopeEffect(operation,context=null){
- const current=scope.getStore(),binding=context?await historyBinding(context):current?.binding;
+ const current=scope.getStore();
+ if(!current)await assertCurrentAutomationRuns(context??{projectRoot:process.cwd()},[]);
+ const binding=context?await historyBinding(context):current?.binding;
  if(current&&current.active===false)bad(current.mode==='automation'?'HISTORY_RUN_SCOPE_EXPIRED':'HISTORY_AUTHOR_SCOPE_EXPIRED');
- if(!current){
-  if(context){await assertHistoricalRunAllowed(context,[]);if(binding.deployed)bad('HISTORY_RUN_CONTEXT_REQUIRED');}
-  else return withAuthorityDeliveryLock(async()=>{await readAuthoritySnapshot();return operation();});
-  return withHistoryProjectLock(binding,()=>operation());
- }
  if(binding&&binding.key!==current.binding.key)bad('HISTORY_BINDING_INVALID');
  if(current.mode!=='automation')bad('HISTORY_AUTHOR_SCOPE_ESCALATION');
+ await assertCurrentAutomationRuns(current.context,current.ids);
  return withHistoryProjectLock(current.binding,async()=>{assertScopeActive(current);await assertHistoricalRunAllowed(current.context,current.ids);assertScopeActive(current);return operation();});
 }
 export async function cleanupHistoricalRun(operation){
- try{return await withHistoricalScopeEffect(operation);}catch(error){if(String(error.code).startsWith('HISTORY_'))return {retained:true,reason:error.code};throw error;}
+ try{return await withHistoricalScopeEffect(operation);}catch(error){if(/^(HISTORY_|AUTOMATION_)/.test(String(error.code)))return {retained:true,reason:error.code};throw error;}
 }
 export async function withHistoricalLaunch(cwd,operation){
+ // The generic supervisor has independent callers (e.g. trusted project
+ // processes). Automation callers arrive with an admitted scope and retain
+ // their effect checks; this primitive does not accept or recover runs.
+ if(!scope.getStore())return operation();
  if(!cwd)return withHistoricalScopeEffect(operation);
  return withHistoricalFileEffect(path.join(cwd,'_historical-launch'),null,()=>withHistoricalScopeEffect(operation));
-}
-export async function withHistoricalAuthorSave(context,{sourceFile,journalFile},operation){
- if(scope.getStore())bad('HISTORY_AUTHOR_SCOPE_ESCALATION');
- const binding=await historyBinding(context),source=normalize(await physical(path.resolve(sourceFile))),journal=normalize(await physical(path.resolve(journalFile)));
- if(!source.startsWith(binding.root+'/')||source.startsWith(binding.runtime+'/')||source.startsWith(binding.root+'/.data-editor/')||!['.json','.csv'].includes(path.extname(source))||path.dirname(journal).replaceAll('\\','/')!==binding.runtime+'/commit-journal'||!/^[A-Za-z0-9_-]+\.json$/.test(path.basename(journal)))bad('HISTORY_AUTHOR_WRITESET_INVALID');
- await withHistoryProjectLock(binding,()=>readLedger(binding));
- const token={mode:'author',active:true,binding,context,ids:[],files:[source,journal]};
- try{return await scope.run(token,operation);}finally{token.active=false;}
-}
-// Precise ordinary configuration ownership; no automation run is synthesized.
-export async function withHistoricalConfigurationSave(input,descriptor,operation){
- if(scope.getStore())bad('HISTORY_AUTHOR_SCOPE_ESCALATION');
- const {context,target:declared}=resolveConfigurationSaveTarget(input,descriptor);
- const binding=await historyBinding(context),target=normalize(await physical(declared));
- if(target!==normalize(path.resolve(declared)))bad('HISTORY_CONFIGURATION_ALIAS_REJECTED');
- const snapshot=await readAuthoritySnapshot(),authorityDirectory=normalize(await physical(snapshot.directory));
- const inside=(file,root)=>file===root||file.startsWith(root+'/');
- const forbidden=[binding.runtime,authorityDirectory,binding.root+'/.data-editor/publication-admission',binding.root+'/.data-editor/entry-action-contracts.json',binding.root+'/.data-editor/historical-disposition-registration.json'];
- for(const source of context.dataSources){
-  const sourceRoot=normalize(await physical(source.kind==='absolute'?path.resolve(source.path):path.resolve(context.projectRoot,source.path)));
-  // A root data source also contains reserved configuration metadata. Only the
-  // precise category target is granted; runtime/ledger checks remain above.
-  if(sourceRoot===binding.root&&target.startsWith(binding.root+'/.data-editor/'))continue;
-  forbidden.push(sourceRoot);
- }
- for(const relative of binding.policy?.businessFiles??[])forbidden.push(normalize(await physical(path.resolve(binding.root,relative))));
- if(forbidden.some(root=>inside(target,root)))bad('HISTORY_CONFIGURATION_WRITESET_INVALID');
- const discovered=await bindingForPath(declared);
- if(discovered&&discovered.key!==binding.key)bad('HISTORY_BINDING_INVALID');
- // This admission lock is released before the existing configuration lock is acquired.
- await withHistoryProjectLock(binding,()=>readLedger(binding));
- const token={mode:'configuration',active:true,binding,context,ids:[],files:[target]};
- try{return await scope.run(token,()=>operation(declared));}finally{token.active=false;}
 }
 // Publication owner can write only its two metadata files, never business or run state.
 export async function withHistoricalPublicationState(context,operation){
@@ -190,6 +160,7 @@ export async function withHistoricalPublicationState(context,operation){
  try{return await scope.run(token,operation);}finally{token.active=false;}
 }
 export async function withHistoricalFileRun(file,ids,operation){
+ if(file)await assertCurrentAutomationFileRun(file,ids);
  if(!file)return operation(); // Pure callback primitives have no physical project binding.
  const binding=await bindingForPath(file);if(!binding)return withAuthorityDeliveryLock(async()=>{const discovered=await bindingForPath(file);if(discovered)return withHistoricalRun({projectRoot:discovered.root,runtimeDir:discovered.runtime},ids,operation);await readAuthoritySnapshot();return operation();});
  return withHistoricalRun({projectRoot:binding.root,runtimeDir:binding.runtime},ids,operation);
@@ -218,6 +189,7 @@ function runReferences(value,ids=[],groups=[]){
 }
 export async function withHistoricalFileEffect(file,payload,operation){
  const current=scope.getStore(),discovered=await bindingForPath(file),target=normalize(await physical(path.resolve(file)));
+ if(current?.mode==='automation')await assertCurrentAutomationRuns(current.context,current.ids);
  if(current&&current.active===false)bad(current.mode==='automation'?'HISTORY_RUN_SCOPE_EXPIRED':'HISTORY_AUTHOR_SCOPE_EXPIRED');
  // A historical scope authorizes its physical project only. Tool caches outside every
  // registered project keep their own owner; another registered project never inherits it.
