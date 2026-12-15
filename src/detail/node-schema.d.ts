@@ -40,6 +40,7 @@ export type NodeSchemaConstraint = {
 };
 
 export type NodeSchemaPresentation = {
+  fieldSets?: { source: "self" | "parent"; fieldName: string; byValue: Record<string, string[]> };
   sections?: Array<{ id: string; title: string; fieldNames: string[] }>;
   advancedFields?: string[];
   summaryFields?: string[];
@@ -48,6 +49,7 @@ export type NodeSchemaPresentation = {
 
 export type NodeFieldSchema = {
   fieldName: string;
+  presentation?: { label?: string; description?: string };
   valueType?: "int" | "float" | "string" | "bool" | "array" | "dict";
   min?: number;
   max?: number;

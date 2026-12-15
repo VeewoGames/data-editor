@@ -11,6 +11,7 @@ export function cloneNodeFieldSchema(field) {
     ...field,
     defaultValue: cloneSchemaValue(field.defaultValue),
   };
+  if (field.presentation) clone.presentation = { ...field.presentation };
   if (field.options) clone.options = field.options.map((option) => ({ ...option }));
   if (Object.hasOwn(field, "visibleWhen")) clone.visibleWhen = cloneSchemaValue(field.visibleWhen);
   if (Object.hasOwn(field, "disabledWhen")) clone.disabledWhen = cloneSchemaValue(field.disabledWhen);
@@ -26,6 +27,7 @@ export function cloneObjectNodeSchema(schema) {
     defaultValue: cloneSchemaValue(schema.defaultValue),
     presentation: schema.presentation ? {
       ...schema.presentation,
+      ...(schema.presentation.fieldSets ? { fieldSets: cloneSchemaValue(schema.presentation.fieldSets) } : {}),
       sections: Array.isArray(schema.presentation.sections)
         ? schema.presentation.sections.map((section) => ({
           ...section,

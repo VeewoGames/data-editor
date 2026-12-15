@@ -247,7 +247,7 @@ export function DetailPanel({
       setNestedStack([{
         rootField: initialNestedTarget.fieldName,
         path: [],
-        title: `${initialNestedTarget.fieldName} - ${nestedValue.length} 条`,
+        title: `${fieldViewConfigs[initialNestedTarget.fieldName]?.presentation?.label ?? initialNestedTarget.fieldName} - ${nestedValue.length} 条`,
         selectedIndex: null,
       }]);
       onConsumeInitialNestedTarget(initialNestedTarget.requestKey);
@@ -257,7 +257,7 @@ export function DetailPanel({
       setNestedStack([{
         rootField: initialNestedTarget.fieldName,
         path: [],
-        title: `${initialNestedTarget.fieldName} - ${Object.keys(nestedValue).length} 字段`,
+        title: `${fieldViewConfigs[initialNestedTarget.fieldName]?.presentation?.label ?? initialNestedTarget.fieldName} - ${Object.keys(nestedValue).length} 字段`,
         selectedIndex: null,
       }]);
       onConsumeInitialNestedTarget(initialNestedTarget.requestKey);
@@ -349,6 +349,10 @@ export function DetailPanel({
   }, [row, activeNested]);
   const title = row ? getRecordTitle(row, titleField ? [titleField] : [], sourceRowIndex ?? null) : null;
   const currentRow = row ?? ({} as DataRecord);
+  function nestedParent(entry: NestedPanelState) {
+    const parent = getValueAtPath(currentRow[entry.rootField], entry.path.slice(0, -1));
+    return entry.path.length && isPlainObjectValue(parent) ? parent : entry.schemaContextValue ?? null;
+  }
   const canGoPrevious = previousRowTarget != null;
   const canGoNext = nextRowTarget != null;
   const entryActionsBusy = entryActionRunningId != null;
@@ -449,11 +453,17 @@ export function DetailPanel({
     customTitle?: string,
     schemaContextValue?: Record<string, unknown> | null,
   ) {
-    const itemCount = Array.isArray(value) ? value.length : 0;
+    const itemCount = Array.isArray(value) ? value.length : Object.keys(value ?? {}).length;
+    const tail = path.at(-1);
+    let label = path.length === 0 ? fieldViewConfigs[fieldName]?.presentation?.label : undefined;
+    if (typeof tail === "string" && schemaContextValue) {
+      const parent = resolveNodeSchema({ sourcePath, collectionPath, rootField: fieldName, nestedPath: path.slice(0, -1), value: schemaContextValue });
+      if (parent.kind === "supported") label = parent.schema.fields.find(field => field.fieldName === tail)?.presentation?.label;
+    }
     setNestedStack((current) => [...current, {
       rootField: fieldName,
       path,
-      title: customTitle ?? `${fieldName} - ${itemCount} 条`,
+      title: label ? `${label} - ${itemCount} ${Array.isArray(value) ? "条" : "字段"}` : customTitle ?? `${fieldName} - ${itemCount} 条`,
       selectedIndex: null,
       schemaContextValue: schemaContextValue ?? null,
     }]);
@@ -782,7 +792,7 @@ export function DetailPanel({
             relationConfigs={relationConfigs}
             sourcePath={sourcePath}
             collectionPath={collectionPath}
-            schemaContextValue={activeNested.schemaContextValue ?? null}
+            schemaContextValue={nestedParent(activeNested)}
             onBack={closeNestedPanel}
             onCloseAll={() => setNestedStack([])}
             onEditValue={(path, nextValue) => updateNestedValue(activeNested.rootField, [...activeNested.path, ...path], nextValue)}
@@ -888,7 +898,7 @@ export function DetailPanel({
             relationConfigs={relationConfigs}
             sourcePath={sourcePath}
             collectionPath={collectionPath}
-            schemaContextValue={tertiaryNested.schemaContextValue ?? null}
+            schemaContextValue={nestedParent(tertiaryNested)}
             onBack={closeNestedPanel}
             onCloseAll={() => setNestedStack([])}
             onEditValue={(path, nextValue) => updateNestedValue(tertiaryNested.rootField, [...tertiaryNested.path, ...path], nextValue)}
@@ -1180,12 +1190,12 @@ function PropertyHeading({ fieldName, fieldType, issue, presentation }: { fieldN
   );
 }
 
-function renderNestedValueEntry(props: {fieldName:string;value:unknown;onOpenNested:(value:unknown,path:Array<string|number>,title?:string)=>void}) {
+function renderNestedValueEntry(props: {fieldName:string;presentation?:FieldViewConfig["presentation"];value:unknown;onOpenNested:(value:unknown,path:Array<string|number>,title?:string)=>void}) {
   if (Array.isArray(props.value)) {
     return (
       <button className="nested-entry-button" onClick={() => props.onOpenNested(props.value as unknown[], [])}>
         <icons.nested size={15} />
-        <span>{props.fieldName} - {summarizeArrayValue(props.value)}</span>
+        <span>{props.presentation?.label ?? props.fieldName} - {summarizeArrayValue(props.value)}</span>
       </button>
     );
   }
@@ -1193,7 +1203,7 @@ function renderNestedValueEntry(props: {fieldName:string;value:unknown;onOpenNes
     return (
       <button className="nested-entry-button" onClick={() => props.onOpenNested(props.value as Record<string, unknown>, [], `${props.fieldName} - ${Object.keys(props.value as Record<string, unknown>).length} 字段`)}>
         <icons.nested size={15} />
-        <span>{props.fieldName} - {summarizeObjectValue(props.value as Record<string, unknown>)}</span>
+        <span>{props.presentation?.label ?? props.fieldName} - {summarizeObjectValue(props.value as Record<string, unknown>)}</span>
       </button>
     );
   }
@@ -1580,12 +1590,16 @@ function buildNestedItemCard(
 ) {
   if (resolved?.kind === "supported" && isPlainObjectValue(item)) {
     const record = item as Record<string, unknown>;
-    const schemaFields = resolved.schema.fields as Array<{ fieldName: string }>;
+    const schemaFields = resolved.schema.fields;
     const unknownFieldCount = Object.keys(record).filter((fieldName) => !schemaFields.some((field) => field.fieldName === fieldName)).length;
     const filledFieldCount = schemaFields.reduce((count, field) => count + (isMeaningfullyFilled(record[field.fieldName]) ? 1 : 0), 0);
     const summarySegments = schemaFields
       .filter((field) => field.fieldName !== resolved.discriminatorField)
-      .map((field) => formatNestedSummaryField(field.fieldName, record[field.fieldName]))
+      .map((field) => {
+        const value = record[field.fieldName];
+        const option = field.options?.find(item => item.value === value);
+        return formatNestedSummaryField(field.presentation?.label || field.fieldName, option?.label ?? value);
+      })
       .filter((value): value is string => value != null)
       .slice(0, 3);
     const discriminatorValue = resolved.discriminatorField ? record[resolved.discriminatorField] : null;

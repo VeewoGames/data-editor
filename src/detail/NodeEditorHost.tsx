@@ -240,7 +240,7 @@ function ObjectNodeEditor(props: {
                 const value = props.value[field.fieldName];
                 return (
                   <section className="property-block" key={field.fieldName} onClick={forwardOptionFieldSurfaceClick}>
-                    <PropertyHeading fieldName={field.fieldName} fieldType={field.displayType ?? "Text"} />
+                    <PropertyHeading fieldName={field.fieldName} fieldType={field.displayType ?? "Text"} presentation={field.presentation} />
                     <NodeFieldEditor
                       fieldName={field.fieldName}
                       fieldSchema={{ ...field, disabled: field.disabled || !props.canEdit }}
@@ -433,15 +433,22 @@ function UnsupportedNodeFallback({ title, reason, value }: { title: string; reas
   );
 }
 
-function PropertyHeading({ fieldName, fieldType }: { fieldName: string; fieldType: FieldDisplayType }) {
+function PropertyHeading({ fieldName, fieldType, presentation }: {
+  fieldName: string;
+  fieldType: FieldDisplayType;
+  presentation?: NodeFieldSchema["presentation"];
+}) {
+  const label = presentation?.label?.trim();
+  const description = presentation?.description?.trim();
   return (
     <div className="property-heading">
       <span className="property-heading-label">
         <span className="property-heading-icon" data-field-type-icon={fieldType}>
           <FieldTypeIcon fieldType={fieldType} size={14} strokeWidth={2.2} />
         </span>
-        <span>{fieldName}</span>
+        <span title={label ? fieldName : undefined}>{label || fieldName}</span>
       </span>
+      {description && <small className="node-field-description">{description}</small>}
     </div>
   );
 }
