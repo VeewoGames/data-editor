@@ -141,10 +141,10 @@ export function ColumnHeader(props: ColumnHeaderProps) {
     !isPointerPressActive &&
     !props.isDragging &&
     !props.tooltipSuppressed;
-  const hasDescription = Boolean(props.presentation?.description);
-  const shouldDelayDescription = tooltipInteractionEligible && hasDescription;
+  const hasTooltipDetails = Boolean(props.presentation?.label || props.presentation?.description);
+  const shouldDelayDetails = tooltipInteractionEligible && hasTooltipDetails;
   const shouldShowTooltip = tooltipInteractionEligible &&
-    (isTruncated || (hasDescription && tooltipDelayElapsed));
+    (isTruncated || (hasTooltipDetails && tooltipDelayElapsed));
   const showTypeActions = props.capabilities.allowedTypeTargets.length > 0;
   const showTitleAction = props.capabilities.canBeTitle;
   const showPrimaryKeyAction = props.capabilities.canBePrimaryKey;
@@ -154,10 +154,10 @@ export function ColumnHeader(props: ColumnHeaderProps) {
 
   useEffect(() => {
     setTooltipDelayElapsed(false);
-    if (!shouldDelayDescription) return;
-    const timer = window.setTimeout(() => setTooltipDelayElapsed(true), 1000);
+    if (!shouldDelayDetails) return;
+    const timer = window.setTimeout(() => setTooltipDelayElapsed(true), 500);
     return () => window.clearTimeout(timer);
-  }, [shouldDelayDescription]);
+  }, [shouldDelayDetails]);
 
   useEffect(() => {
     if (!shouldShowTooltip) return;
