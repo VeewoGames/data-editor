@@ -5816,6 +5816,20 @@ th:hover .column-resize-handle,
   min-width: 0;
 }
 
+.nested-property-list .property-heading:has(.node-field-description) {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.node-field-description {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .property-heading-icon {
   align-items: center;
   color: #b3b1ad;

@@ -50,7 +50,21 @@ function normalizeBinding(value) {
 /** @returns {ResolveNestedNodeSchemaResult} */
 function resolveSchema(context, schema) {
   if (schema.nodeKind === "object") {
-    return { kind: "supported", lookupKey: buildNodeLookupKey(context), schema: cloneObjectNodeSchema(schema) };
+    const node = cloneObjectNodeSchema(schema);
+    const sets = node.presentation?.fieldSets;
+    if (sets) {
+      const source = sets.source === "parent" ? context.contextValue : context.value;
+      const key = source?.[sets.fieldName];
+      const names = key != null && Object.hasOwn(sets.byValue, key) ? sets.byValue[key] : null;
+      // A display filter must never hide data that is already present or
+      // invent a default branch for an incomplete record.
+      if (Array.isArray(names)) {
+        node.fields = node.fields.filter(field => names.includes(field.fieldName)
+          || (sets.source === "self" && field.fieldName === sets.fieldName)
+          || Object.hasOwn(context.value ?? {}, field.fieldName));
+      }
+    }
+    return { kind: "supported", lookupKey: buildNodeLookupKey(context), schema: node };
   }
   const discriminator = readDiscriminator(schema, context.value, context.contextValue);
   const defaultDiscriminator = schema.defaultVariant ?? Object.keys(schema.variants)[0] ?? null;

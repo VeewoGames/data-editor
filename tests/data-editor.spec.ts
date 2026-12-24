@@ -1492,46 +1492,64 @@ test("column header full title tooltip only appears for truncated headers and hi
   await expect(tooltip).toHaveCount(0);
 });
 
-test("configured field description appears after one second even when its column title is not truncated", async ({ page }) => {
-  const originalResponse = await page.request.get("/api/view-config");
-  expect(originalResponse.ok()).toBe(true);
-  const originalConfig = await originalResponse.json();
-  const fieldKey = "data/runes.json:$:rune_name";
-  const nextConfig = structuredClone(originalConfig);
-  nextConfig.fields[fieldKey] = {
-    ...(nextConfig.fields[fieldKey] ?? { selectOptions: {}, multiSelectOptions: {} }),
-    presentation: {
-      label: "名称",
-      description: "完成活动需要的最小输入动作描述，不是最终键位表。",
-    },
-  };
-  const saveResponse = await page.request.post("/api/view-config", { data: { config: nextConfig } });
-  expect(saveResponse.ok()).toBe(true);
+async function mockHeaderPresentations(page: Page, fields: Record<string, { label: string; description?: string }>) {
+  await page.route("**/api/configuration-snapshot?**", async (route) => {
+    if (new URL(route.request().url()).searchParams.get("kind") !== "view-config") return route.continue();
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    for (const [field, presentation] of Object.entries(fields)) {
+      const key = `data/runes.json:$:${field}`;
+      snapshot.value.fields[key] = { ...snapshot.value.fields[key], presentation };
+    }
+    await route.fulfill({ response, json: snapshot });
+  });
+}
 
-  try {
-    await page.goto("/");
-    await page.locator('.sidebar-item[title="data/runes.json"]').click();
-    await expect(page.locator(".data-table")).toBeVisible();
+test("column header alias without description reveals the field name for both short and truncated titles", async ({ page }) => {
+  await mockHeaderPresentations(page, {
+    rune_name: { label: "名称" },
+    description: { label: "符文完整效果说明" },
+  });
+  await page.goto("/");
+  await page.locator('.sidebar-item[title="data/runes.json"]').click();
+  await resizeColumnHeader(page, "description", -220);
+  const tooltip = columnHeaderTooltip(page);
+  const short = columnHeaderCell(page, "rune_name").locator(".column-trigger");
+  await expect(short).toContainText("名称");
+  await short.hover();
+  await expect(tooltip).toHaveCount(0);
+  await expect(tooltip.locator(".column-header-tooltip-field-name")).toHaveText("rune_name");
+  await page.mouse.move(4, 4);
+  await expect(tooltip).toHaveCount(0);
+  await columnHeaderCell(page, "description").locator(".column-trigger").hover();
+  await expect(tooltip).toHaveText("符文完整效果说明");
+  await expect(tooltip.locator(".column-header-tooltip-field-name")).toHaveText("description");
+});
 
-    const header = page.locator('th[data-column-field="rune_name"] .column-trigger');
-    const tooltip = columnHeaderTooltip(page);
-    await expect.poll(async () => header.evaluate((element) => {
-      const title = element.querySelector("span");
-      return title instanceof HTMLElement && title.scrollWidth <= title.clientWidth;
-    })).toBe(true);
+test("configured field description appears after 500 ms even when its column title is not truncated", async ({ page }) => {
+  await mockHeaderPresentations(page, {
+    rune_name: { label: "名称", description: "完成活动需要的最小输入动作描述，不是最终键位表。" },
+  });
+  await page.goto("/");
+  await page.locator('.sidebar-item[title="data/runes.json"]').click();
+  await expect(page.locator(".data-table")).toBeVisible();
 
-    await header.hover();
-    await expect(tooltip).toHaveCount(0);
-    await page.waitForTimeout(1050);
-    await expect(tooltip).toContainText("名称");
-    await expect(tooltip).toContainText("rune_name");
-    await expect(tooltip).not.toContainText("字段名：");
-    await expect(tooltip).toContainText("完成活动需要的最小输入动作描述，不是最终键位表。");
-    await expect(tooltip).toHaveCSS("overflow-y", "auto");
-  } finally {
-    const restoreResponse = await page.request.post("/api/view-config", { data: { config: originalConfig } });
-    if (!restoreResponse.ok()) throw new Error(`Failed to restore view config: ${restoreResponse.status()}`);
-  }
+  const header = page.locator('th[data-column-field="rune_name"] .column-trigger');
+  const tooltip = columnHeaderTooltip(page);
+  await expect.poll(async () => header.evaluate((element) => {
+    const title = element.querySelector("span");
+    return title instanceof HTMLElement && title.scrollWidth <= title.clientWidth;
+  })).toBe(true);
+
+  await header.hover();
+  await expect(tooltip).toHaveCount(0);
+  await page.waitForTimeout(350);
+  expect(await tooltip.count()).toBe(0);
+  await expect(tooltip).toContainText("名称", { timeout: 500 });
+  await expect(tooltip).toContainText("rune_name");
+  await expect(tooltip).not.toContainText("字段名：");
+  await expect(tooltip).toContainText("完成活动需要的最小输入动作描述，不是最终键位表。");
+  await expect(tooltip).toHaveCSS("overflow-y", "auto");
 });
 
 test("hidden fields panel prefers configured aliases and avoids horizontal scrolling", async ({ page }) => {
