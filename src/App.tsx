@@ -113,7 +113,7 @@ import { buildDetailSelectionState, resolveDetailSelectionSync } from "./detail/
 import { stabilizeViewResult } from "./view/stable-view-result.mjs";
 import { buildStableViewEngineRows } from "./view/stable-view-engine-rows.mjs";
 import type { DataRecord, DocumentModel } from "./model/documentModel";
-import { addField, addRow, buildDocumentModel, deleteField, deleteRow, getCollectionFields, getMainColumns, getNestedFields, getRows, setCellValue } from "./model/documentModel";
+import { addField, addRow, buildDocumentModel, deleteField, deleteRow, getCollectionFields, getMainColumns, getNestedFields, getRows, setCellValue, rememberDraftInsertion } from "./model/documentModel";
 import type { FieldDisplayType } from "./model/fieldTypes";
 import { defaultTypeFor, isCompatible, resolveCompatibleDisplayType } from "./model/fieldTypes";
 import type { RelationOption } from "./model/relations";
@@ -2441,12 +2441,21 @@ export function App() {
     }),
     [validationTypesKey],
   );
+  const draftPolicy = model?.draftPolicies?.[collectionPath];
+  const [draftFilter,setDraftFilter]=useState("all");
+  const insertion = useRef<ReturnType<typeof rememberDraftInsertion>>(null);
+  useEffect(()=>{ insertion.current=null; setDraftFilter("all"); },[selectedPath,collectionPath,model]);
+  function trackInsertion(document: DocumentModel, start: number, count=1) {
+    insertion.current=rememberDraftInsertion(document,collectionPath,start,count);
+    if(insertion.current) setDraftFilter(current=>current==="published"?"all":current);
+  }
   const validationRuleConfig = useMemo(
     () => ({
       primaryKeys: viewConfig.primaryKeys,
       relations: viewConfig.relations,
+      draftPolicy,
     }),
-    [validationRulesKey],
+    [validationRulesKey,draftPolicy],
   );
   const activeValidationPrimaryKeyField = useMemo(
     () => selectedPath ? (validationRuleConfig.primaryKeys[buildCollectionKey(selectedPath, collectionPath)] ?? null) : null,
@@ -2525,8 +2534,11 @@ export function App() {
     if (perfState.active && perfState.awaitingViewRows) {
       markPerf("detail-reorder:before-view-rows");
     }
+    const candidates=draftPolicy && draftFilter!=="all"
+      ? viewEngineRows.filter(entry=>(entry.row[draftPolicy.flag]===true)===(draftFilter==="draft"))
+      : viewEngineRows;
     const nextViewResult = runViewTyped({
-      rows: inlineTemplates.length ? viewEngineRows.map(entry=>({...entry,row:projectTemplateSearchRow(entry.row,inlineTemplates)})) : viewEngineRows,
+      rows: inlineTemplates.length ? candidates.map(entry=>({...entry,row:projectTemplateSearchRow(entry.row,inlineTemplates)})) : candidates,
       query: activeViewRenderState.query,
       candidateRowIds: null,
       filters: activeViewRenderState.filters,
@@ -2541,7 +2553,7 @@ export function App() {
       perfState.awaitingViewRows = false;
     }
     return stabilizeViewResult(previousViewResultRef.current, nextViewResult);
-  }, [viewEngineRows, activeViewRenderState, viewFilterFieldTypes, viewSortOptionOrders, projectionContext,inlineTemplates]);
+  }, [draftPolicy,draftFilter,viewEngineRows, activeViewRenderState, viewFilterFieldTypes, viewSortOptionOrders, projectionContext,inlineTemplates]);
   useEffect(() => {
     previousViewResultRef.current = viewResult;
   }, [viewResult]);
@@ -2868,6 +2880,7 @@ export function App() {
         rowId,
         primaryKeyField: activeValidationPrimaryKeyField,
       });
+      trackInsertion(model,duplicate.sourceIndex);
       setSelectedSourceRow(duplicate.sourceIndex, duplicate.rowId);
     });
   }, [model, documentStore, selectedPath, collectionPath, activeValidationPrimaryKeyField]);
@@ -3803,6 +3816,7 @@ export function App() {
     value: unknown,
   ) {
     const resolvedRowIndex = rowIndex ?? resolveSourceIndexFromRowId(rowId, null);
+    if (draftPolicy && fieldName === draftPolicy.key) return {value,issue:null};
     if (fieldName === activeValidationPrimaryKeyField && activeValidationPrimaryKeyField) {
       const result = resolveAutoSuffixedPrimaryKeyValue({
         rows,
@@ -4872,8 +4886,39 @@ export function App() {
     }
     mutate(() => {
       addRow(model, collectionPath, nextRow);
-      setSelectedSourceRow(rows.length, null);
+      trackInsertion(model,rows.length-1);
+      setSelectedSourceRow(rows.length-1, null);
     });
+  }
+
+  function draftControls(){
+    if(!draftPolicy || !model) return null;
+    return <div className="draft-filter">
+      {insertion.current && <button type="button" onClick={()=>{
+        if(!insertion.current?.toggle()) {insertion.current=null; bumpTableRevision(value=>value+1);return;}
+        validationInvalidationRef.current={type:"full"};
+        mutate(()=>setSelectedSourceRow(null,null));
+      }}>{insertion.current.inserted?"撤销新增草稿":"重做新增草稿"}</button>}
+      <select aria-label="记录状态" value={draftFilter} onChange={event=>setDraftFilter(event.target.value)}>
+        <option value="all">全部</option><option value="draft">草稿</option><option value="published">正式</option>
+      </select>
+      <input aria-label="粘贴为草稿" placeholder="粘贴 JSON 为新草稿" readOnly onPaste={event=>{
+        event.preventDefault();
+        let parsed;
+        try{parsed=JSON.parse(event.clipboardData.getData('text/plain'));}
+        catch{event.currentTarget.placeholder="需要 JSON 对象或数组";return;}
+        const incoming=Array.isArray(parsed)?parsed:[parsed];
+        if(!incoming.length||incoming.some(row=>!row||Array.isArray(row)||typeof row!=="object")){
+          event.currentTarget.placeholder="需要 JSON 对象或数组";return;
+        }
+        mutate(()=>{
+          const start=rows.length;
+          for(const row of incoming)addRow(model,collectionPath,row);
+          trackInsertion(model,start,incoming.length);
+        });
+        setDraftFilter("draft");
+      }}/>
+    </div>;
   }
 
   function handleDeleteRow(rowIndex: number, rowId: string | null = null) {
@@ -6236,7 +6281,9 @@ export function App() {
               ) : null}
               <Profiler id="data-table" onRender={handleDetailReorderProfilerRender}>
             {Object.values(dependencyLoadState).some(Boolean) ? <div className="dependency-load-status" role="status">{Object.values(dependencyLoadState).filter(Boolean).join(' / ')} <button type="button" onClick={()=>{void loadRelationIndexes(viewConfig);void loadBacklinkGridData();}}>重试依赖加载</button></div> : null}
+            {draftControls()}
             <DataTable
+                  draftFlag={draftPolicy?.flag}
                   snapshot={tableSnapshot}
                   onScrollPositionChange={handleTableScrollPositionChange}
                   onSelectRow={selectRow}
@@ -6355,7 +6402,9 @@ export function App() {
               />
             ) : null}
             {Object.values(dependencyLoadState).some(Boolean) ? <div className="dependency-load-status" role="status">{Object.values(dependencyLoadState).filter(Boolean).join(' / ')} <button type="button" onClick={()=>{void loadRelationIndexes(viewConfig);void loadBacklinkGridData();}}>重试依赖加载</button></div> : null}
+            {draftControls()}
             <DataTable
+              draftFlag={draftPolicy?.flag}
               snapshot={tableSnapshot}
               onScrollPositionChange={handleTableScrollPositionChange}
               onSelectRow={selectRow}

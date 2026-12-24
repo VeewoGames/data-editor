@@ -653,7 +653,7 @@ function postDocumentSave(
   return fetchJson("/api/save", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ projectId, path, root, ...(contractGate ?? {}), ...(documentEtag ? { documentEtag } : {}), ...(idempotencyKey ? { idempotencyKey } : {}) }),
+    body: JSON.stringify({ projectId, path, root, draftPolicyVersion:1, ...(contractGate ?? {}), ...(documentEtag ? { documentEtag } : {}), ...(idempotencyKey ? { idempotencyKey } : {}) }),
   });
 }
 

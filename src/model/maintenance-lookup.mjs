@@ -48,9 +48,12 @@ async function buildMaintenanceLookupStateImpl({
   // Unknown pairing blocks only operations which actually depend on an old key.
   if(resolveSavedRow&&(selectedRow[primaryKeyField]==null||String(selectedRow[primaryKeyField]).trim()===''))return emptyMaintenanceState();
   if(resolveSavedRow&&!Object.values(viewConfig.relations).some(relation=>relation.targetFile===selectedPath&&relation.targetCollection===collectionPath&&relation.targetKey===primaryKeyField)&&!listDocumentFieldsForCollection(viewConfig,selectedPath,collectionPath).some(({fieldPath})=>fieldPath.length===1&&fieldPath[0]!==primaryKeyField))return emptyMaintenanceState();
+  const policy=model?.draftPolicies?.[collectionPath];
+  if(policy && selectedRow?.[policy.flag]===true)return emptyMaintenanceState();
   const savedDocumentModel = !resolveSavedRow&&savedRoot != null && model ? buildDocumentModel(savedRoot, model.format, selectedPath) : null;
   const savedRows = savedDocumentModel ? getRows(savedDocumentModel, collectionPath) : [];
   const savedRow = resolveSavedRow?resolveSavedRow(primaryKeyField):(selectedSourceRowIndex == null ? null : savedRows[selectedSourceRowIndex] ?? null);
+  if(policy && savedRow?.[policy.flag]===true)return emptyMaintenanceState();
   const previousPrimaryKeyValue = savedRow?.[primaryKeyField];
   const currentPrimaryKeyValue = selectedRow[primaryKeyField];
   const primitive=value=>value===null||typeof value==='string'||typeof value==='boolean'||typeof value==='number'&&Number.isFinite(value);

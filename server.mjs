@@ -374,12 +374,16 @@ async function handleDocument(url, res) {
   const parsed = ext === ".csv" ? { data: parseCsv(text), format: "csv" } : parseJson(text);
   const model=buildDocumentModel(parsed.data,parsed.format,relativePath);
   if(url.pathname==='/api/document-metadata')return sendJson(res,{format:model.format,sourcePath:relativePath,collections:model.collections,documentEtag:documentEtag(text)});
+  const policyResolution=await resolveApplicableDocumentContracts(projectContext,relativePath,parsed.data,parsed.format);
+  const policies=draftPolicies(policyResolution);
+  if(Object.keys(policies).length)model.draftPolicies=policies;
   sendJson(res, {
     ...model,
     documentEtag: documentEtag(text),
   });
 }
 
+import {draftPolicies,admitDraftWrite,draftReviewer} from "./src/draft-policy.mjs";
 async function handleProjectCapabilities(url, res) {
   await projectContextForUrl(url);
   const registry = await loadProjectRegistry(registryOptions);
@@ -489,6 +493,15 @@ async function handleSave(req, res) {
       validateDocumentContractSave(body, documentContracts);
       assertNoGeneratedFieldInjection({ context: projectContext, state: documentContracts.state, sourcePath: body.path, root: body.root });
       validateDocumentContractCandidateSave(documentContracts, body.root);
+      if(Object.keys(draftPolicies(documentContracts)).length) {
+        try {
+          await admitDraftWrite({resolution:documentContracts,before:parseJson(currentText).data,after:body.root,
+            version:body.draftPolicyVersion,etag:body.documentEtag,currentEtag:documentEtag(currentText),
+            review:draftReviewer(projectContext.projectRoot,body.path)});
+        } catch(error) {
+          throw new DocumentSaveError("DRAFT_WRITE_REJECTED",error.message,error.field??"root",{status:409});
+        }
+      }
       await assertDocumentContractsUnchanged(projectContext, body.path, body.root, ext.slice(1), documentContracts);
       // An existing intent owns the snapshot captured by its original request.
       // Verify it before recovery-stage inference or any replacement attempt.

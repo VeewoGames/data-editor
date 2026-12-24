@@ -33,7 +33,9 @@ export async function buildRelationLookupState({
       const reference = activeFilePath && activeModel && target.targetFile === activeFilePath
         ? activeModel
         : await (documents.has(target.targetFile)?documents.get(target.targetFile):(documents.set(target.targetFile,loadDocument(target.targetFile)),documents.get(target.targetFile))); 
-      const referenceRows = getRows(reference, target.targetCollection) ?? [];
+      const source = getRows(reference, target.targetCollection) ?? [];
+      const policy = reference.draftPolicies?.[target.targetCollection];
+      const referenceRows = policy ? source.filter(row => row[policy.flag] === false || !Object.hasOwn(row,policy.flag)) : source;
       relationIndexes[relationKey] = buildRelationIndex(referenceRows, target.targetKey);
       relationOptions[relationKey] = buildRelationOptions(referenceRows, target.targetKey, target.titleFields);
       relationIndexes[target.targetKey] ??= relationIndexes[relationKey];

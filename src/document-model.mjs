@@ -37,6 +37,12 @@ export function getRows(model, collectionPath) {
 export function getCollectionFields(model, collectionPath, rows = getRows(model, collectionPath)) {
   const recordMap = isRecordMapModel(model) && collectionPath === objectMapCollectionPath;
   const fields = classifyFields(rows, recordMap ? model.rootKeyField : null);
+  const policy = model.draftPolicies?.[collectionPath];
+  if (policy) {
+    for (const field of [policy.flag, policy.key, policy.enabled]) {
+      if (field && !fields.main.includes(field)) fields.main.push(field);
+    }
+  }
   return {main: recordMap ? [model.rootKeyField, ...buildVisibleFieldList(fields.main)] : buildVisibleFieldList(fields.main), nested: buildVisibleFieldList(fields.nested)};
 }
 export function getMainColumns(model, collectionPath) { return getCollectionFields(model, collectionPath).main; }
@@ -80,12 +86,51 @@ export function setNestedValue(model, collectionPath, rowIndex, pathParts, value
   setByPath(row, pathParts, value);
 }
 
+// One reversible insertion. Retain only this batch, never replace a changed document.
+export function rememberDraftInsertion(model, collectionPath, start, count) {
+  const policy = model.draftPolicies?.[collectionPath];
+  if (!policy) return null;
+  const rows = getRows(model, collectionPath);
+  const batch = rows.slice(start, start + count);
+  if (!batch.length || batch.length !== count || batch.some(row => row[policy.flag] !== true)) return null;
+  const snapshot = JSON.stringify(batch);
+  const size = rows.length;
+  let inserted = true;
+  return {
+    get inserted() { return inserted; },
+    toggle() {
+      if (getRows(model, collectionPath) !== rows || JSON.stringify(batch) !== snapshot) return false;
+      if (inserted) {
+        if (rows.length !== size || batch.some((row, index) => rows[start + index] !== row)) return false;
+        rows.splice(start, count);
+      } else {
+        const keys = new Set(batch.map(row => row[persistentEntryIdField]));
+        if (rows.length !== size - count || rows.some(row => keys.has(row[persistentEntryIdField]))) return false;
+        rows.splice(start, 0, ...batch);
+      }
+      inserted = !inserted;
+      return true;
+    },
+  };
+}
+
+function initializeNewEntry(model, collectionPath, row) {
+  const policy = model.draftPolicies?.[collectionPath];
+  if (!policy) return false;
+  delete row[persistentEntryIdField];
+  row[policy.key] = "";
+  row[policy.flag] = true;
+  if (policy.enabled) row[policy.enabled] = false;
+  return true;
+}
+
 export function addRow(model, collectionPath, row) {
   if (isRecordMapModel(model) && collectionPath === objectMapCollectionPath) {
     const key = createRecordMapKey(model.root);
     model.root[key] = stripRecordMapKey(row, model.rootKeyField);
     return;
   }
+  initializeNewEntry(model, collectionPath, row);
   ensurePersistentEntryId(row);
   getRows(model, collectionPath).push(row);
 }
@@ -142,7 +187,7 @@ export function duplicateRow(model, collectionPath, sourceLocator, primaryKeyFie
   assertValidRowIndex(rows, sourceLocator.sourceIndex, "source");
   const duplicate = cloneRow(rows[sourceLocator.sourceIndex]);
   delete duplicate[persistentEntryIdField];
-  applyDuplicatePrimaryKey(duplicate, rows, primaryKeyField);
+  if (!initializeNewEntry(model, collectionPath, duplicate)) applyDuplicatePrimaryKey(duplicate, rows, primaryKeyField);
   ensurePersistentEntryId(duplicate);
   const nextIndex = sourceLocator.sourceIndex + 1;
   rows.splice(nextIndex, 0, duplicate);

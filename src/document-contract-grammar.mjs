@@ -20,7 +20,10 @@ export const documentContractGrammarSchema = Object.freeze({
   $defs: {
     collection: {
       type: "object", additionalProperties: false, required: ["path", "entryKind", "allowMissing"],
-      properties: { path: { type: "string", minLength: 1, maxLength: 128 }, entryKind: { enum: ["array", "object"] }, allowMissing: { type: "boolean" }, uniqueBy: { type: "string", minLength: 1, maxLength: 128 }, uniqueIssue: { $ref: "#/$defs/issue" } },
+      properties: { path: { type: "string", minLength: 1, maxLength: 128 }, entryKind: { enum: ["array", "object"] }, allowMissing: { type: "boolean" }, draftPolicy: {
+        type:"object", additionalProperties:false, required:["flag","key"],
+        properties:Object.fromEntries(["key","flag","enabled"].map(name=>[name,{type:"string",pattern:"^[a-zA-Z][a-zA-Z0-9_]{0,63}$"}])),
+      }, uniqueBy: { type: "string", minLength: 1, maxLength: 128 }, uniqueIssue: { $ref: "#/$defs/issue" } },
     },
     invariant: {
       type: "object", additionalProperties: false, required: ["id", "scope", "assert", "issue"],
@@ -69,6 +72,12 @@ export function validateDocumentContractGrammar(contract) {
     assertStaticPath(collection.path, "collection.path");
     if (collectionPaths.has(collection.path)) throw fail("DOCUMENT_CONTRACT_GRAMMAR_INVALID", `Duplicate collection declaration: ${collection.path}.`);
     collectionPaths.add(collection.path);
+    if (collection.draftPolicy) {
+      const fields = Object.values(collection.draftPolicy);
+      if (collection.entryKind !== "array" || collection.uniqueBy || new Set(fields).size !== fields.length ||
+          fields.some(field => Object.hasOwn(Object.prototype, field)))
+        throw fail("DOCUMENT_CONTRACT_GRAMMAR_INVALID", "Draft policy requires distinct fields on an array without unconditional uniqueBy.");
+    }
     if (collection.uniqueBy != null) {
       assertStaticPath(collection.uniqueBy, "collection.uniqueBy");
       if (collection.entryKind !== "array") throw fail("DOCUMENT_CONTRACT_GRAMMAR_INVALID", "uniqueBy is only permitted for array collections.");

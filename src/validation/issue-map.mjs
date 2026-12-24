@@ -71,6 +71,10 @@ export function patchValidationSnapshotForRowField({
   collectionPath,
 }) {
   if (!previousSnapshot || invalidation.type !== "row-field") return null;
+  const policy = validationConfig.draftPolicy;
+  if (policy && (invalidation.fieldName === policy.flag || invalidation.fieldName === policy.key)) {
+    return buildValidationSnapshot({rows, collectionStore, fieldConfig, relationIndexes, validationConfig, sourcePath, collectionPath});
+  }
   const resolvedRowIndex = invalidation.rowIndex ?? (
     invalidation.rowId == null ? null : (collectionStore?.sourceIndexByRowId.get(invalidation.rowId) ?? null)
   );
@@ -133,6 +137,10 @@ export function patchValidationSnapshotForField({
   collectionPath,
 }) {
   if (!previousSnapshot || invalidation.type !== "field") return null;
+  const policy = validationConfig.draftPolicy;
+  if (policy && (invalidation.fieldName === policy.flag || invalidation.fieldName === policy.key)) {
+    return buildValidationSnapshot({rows, collectionStore, fieldConfig, relationIndexes, validationConfig, sourcePath, collectionPath});
+  }
   const nextIssueLookup = buildFieldIssueLookup({
     rows,
     collectionStore,
@@ -218,10 +226,13 @@ function buildFieldIssueLookup({
   rowIndexes = null,
 }) {
   const result = {};
-  const primaryKey = validationConfig.primaryKeys[buildCollectionKey(sourcePath, collectionPath)] ?? null;
+  const primaryKey = validationConfig.draftPolicy?.key ?? validationConfig.primaryKeys[buildCollectionKey(sourcePath, collectionPath)] ?? null;
   const isPrimaryKey = fieldName === primaryKey;
+  const policy = validationConfig.draftPolicy;
+  const visible = policy ? rows.map(r=>r?.[policy.flag]===true ? null : r) : rows;
+  const published = policy && isPrimaryKey ? new Set(visible.map(r=>r?.[fieldName]).filter(Boolean)) : null;
   const duplicateIssues = new Map(
-    validateUnique(rows, fieldName, { unique: isPrimaryKey })
+    validateUnique(visible, fieldName, { unique: isPrimaryKey })
       .filter((issue) => issue.rowIndex != null)
       .map((issue) => [issue.rowIndex, issue]),
   );
@@ -230,6 +241,13 @@ function buildFieldIssueLookup({
     const row = rows[rowIndex];
     if (!row) continue;
     const issueKey = buildIssueKey(collectionStore, rowIndex, fieldName);
+    if (policy && row[policy.flag]===true) {
+      if (fieldName===policy.enabled && row[fieldName]===true)
+        result[issueKey]={severity:"warning",message:"草稿尚未生效，请关闭启用标记"};
+      if (published?.has(row[fieldName]))
+        result[issueKey]={severity:"warning",message:"该值已被正式记录使用，转正前请修改"};
+      continue;
+    }
     const nextIssue = buildFieldIssue({
       row,
       rowIndex,

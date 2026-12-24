@@ -4,6 +4,7 @@ export type DocumentModel = {
   format: "json" | "csv";
   sourcePath: string;
   documentEtag?: string;
+  draftPolicies?: Record<string, {flag:string; key:string; enabled?:string}>;
   root: unknown;
   rootKind: "array" | "object";
   collections: CollectionInfo[];
@@ -15,6 +16,7 @@ export type DocumentModel = {
 export {
   addField,
   addRow,
+  rememberDraftInsertion,
   buildDocumentModel,
   deleteField,
   deleteRow,

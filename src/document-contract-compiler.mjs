@@ -44,10 +44,29 @@ export function validateDocumentContractCandidate(resolution, root) {
       issues.push(issue(binding.id, "DOCUMENT_CONTRACT_COLLECTION_CARDINALITY_EXCEEDED", basePath, "Contract collection evaluation exceeds the bounded cardinality."));
       continue;
     }
+    const policy = compiled.collection.draftPolicy;
+    if (policy) {
+      const ids=new Set(), keys=new Set();
+      entries.forEach((entry,index)=>{
+        const path=basePath+"["+index+"].";
+        const reject=(field,message)=>issues.push(issue(binding.id,"DRAFT_INVALID",path+field,message));
+        if (!entry || typeof entry!=="object" || Array.isArray(entry)) return reject(policy.flag,"Expected an object");
+        const id=entry.__entry_id;
+        if (typeof id!=="string" || !id.trim() || ids.has(id)) reject("__entry_id","Missing or duplicate row identity");
+        ids.add(id);
+        if (Object.hasOwn(entry,policy.flag) && typeof entry[policy.flag]!=="boolean") reject(policy.flag,"Expected boolean");
+        if (entry[policy.flag]===true) return;
+        const key=entry[policy.key];
+        if (typeof key!=="string" || !key.trim() || keys.has(key)) reject(policy.key,"Missing or duplicate published key");
+        keys.add(key);
+      });
+    }
     if (compiled.collection.uniqueBy) validateCollectionUniqueBy(compiled.collection, entries, basePath, issues, binding.id);
     for (const invariant of compiled.invariants) {
       if (invariant.scope === "document") evaluateInvariant(invariant, root, basePath, issues, binding.id);
-      else entries.forEach((entry, index) => evaluateEntryInvariant(invariant, entry, `${basePath}[${index}]`, issues, binding.id));
+      else entries.forEach((entry, index) => {
+        if (!policy || entry?.[policy.flag] !== true) evaluateEntryInvariant(invariant, entry, `${basePath}[${index}]`, issues, binding.id);
+      });
     }
   }
   return { ok: issues.length === 0, issues };

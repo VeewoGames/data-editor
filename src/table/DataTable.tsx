@@ -144,6 +144,7 @@ export type TableSnapshot = {
 };
 
 type DataTableProps = {
+  draftFlag?:string;
   snapshot: TableSnapshot;
   onScrollPositionChange: (position: { scrollTop: number; scrollLeft: number }) => void;
   onSelectRow: (rowIndex: number, rowId: string | null) => void;
@@ -1442,6 +1443,7 @@ function DataTableComponent(props: DataTableProps) {
               return (
                 <tr
                   key={row.id}
+                  style={props.draftFlag && row.original[props.draftFlag]===true ? {boxShadow:'inset 4px 0 #c2ac63',backgroundColor:'rgba(194,172,99,.12)'} : undefined}
                   data-row-id={rowId}
                   data-row-layout={hasWrappedField ? "top" : "center"}
                   data-row-drag-source={rowDragVisual?.sourceRowId === rowId ? "true" : undefined}
@@ -1609,7 +1611,7 @@ function DataTableComponent(props: DataTableProps) {
 }
 
 export const DataTable = memo(DataTableComponent, (previous, next) => {
-  return sameTableSnapshot(previous.snapshot, next.snapshot) &&
+  return previous.draftFlag===next.draftFlag && sameTableSnapshot(previous.snapshot, next.snapshot) &&
     previous.onDuplicateRow === next.onDuplicateRow &&
     previous.onReorderRows === next.onReorderRows &&
     previous.onScrollPositionChange === next.onScrollPositionChange;
