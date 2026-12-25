@@ -3570,33 +3570,9 @@ export function App() {
     setStatus(error instanceof Error ? error.message : String(error));
   }
 
-  function persistSharedDraftProfileState(next: SharedViewDraftState) {
-    if (!selectedViewProfileNameRef.current) return;
-    selectedViewProfileRef.current = {
-      ...selectedViewProfileRef.current,
-      lastActiveViews: next.lastActiveViews,
-      viewDrafts: next.viewDrafts,
-      viewOrderDrafts: next.viewOrderDrafts,
-      structureDrafts: next.structureDrafts,
-    };
-    setViewDraftDirty(hasSharedDrafts(next));
-    // Last-view changes share the ordinary debounced profile owner.
-    profileDirtyRef.current = true;
-    setProfileDirty(true);
-    markAutosaveDirty("profile");
-  }
-
   function updateSharedViewDraftAndPersist(mutator: (draft: SharedViewDraftState) => SharedViewDraftState) {
     if (!selectedViewProfileName) return false;
-    const next = mutator(currentSharedViewDraftState());
-    mutateSelectedViewProfile((draft) => {
-      draft.lastActiveViews = next.lastActiveViews;
-      draft.viewDrafts = next.viewDrafts;
-      draft.viewOrderDrafts = next.viewOrderDrafts;
-      draft.structureDrafts = next.structureDrafts;
-    });
-    persistSharedDraftProfileState(next);
-    return true;
+    return replaceSharedViewDraftStateAndPersist(mutator(currentSharedViewDraftState()));
   }
 
   function replaceSharedViewDraftStateAndPersist(next: SharedViewDraftState) {
@@ -3607,7 +3583,7 @@ export function App() {
       draft.viewOrderDrafts = next.viewOrderDrafts;
       draft.structureDrafts = next.structureDrafts;
     });
-    persistSharedDraftProfileState(next);
+    setViewDraftDirty(hasSharedDrafts(next));
     return true;
   }
 

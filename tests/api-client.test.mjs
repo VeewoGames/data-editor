@@ -3,10 +3,12 @@ import test from "node:test";
 import {
   loadAutomationSkillCatalog,
   loadProjectCapabilities,
+  loadSharedViews,
   runEntryAction,
   saveAutomationBindings,
   saveAutomationProfile,
   saveDocument,
+  saveSharedViews,
   saveViewProfile,
   validateAutomationBindings,
 } from "../src/api/client.ts";
@@ -123,6 +125,41 @@ test("unprotected document saves carry the empty server-matched contract set", a
   assert.equal(calls.length, 2);
   const body = JSON.parse(calls[1].options.body);
   assert.deepEqual(body.documentContracts, []);
+});
+
+test("shared views use versioned configuration saves for small and large UTF-8 payloads", async (t) => {
+  const descriptor = { kind: "shared-views", projectId: "views-test" };
+  const configuration = { descriptor, resourceKey: "shared-target", serverInstance: "boot",
+    version: { exists: true, digest: "initial" }, value: {} };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ url, options });
+    if (url.startsWith("/api/configuration-snapshot?")) return Response.json(configuration);
+    if (url === "/api/configuration-begin") return Response.json({ permit: "grant" });
+    configuration.value = JSON.parse(options.body).value;
+    configuration.version.digest = "updated";
+    return Response.json({ ok: true, configuration });
+  });
+
+  await loadSharedViews(descriptor.projectId);
+  for (const name of ["全部", "大".repeat(21000)]) {
+    const value = { collections: { a: { views: [{ id: "v", name }] } } };
+    const version = { ...configuration.version };
+    await saveSharedViews(value, descriptor.projectId);
+    const [begin, save] = calls.slice(-2);
+    assert.equal(begin.url, "/api/configuration-begin");
+    assert.equal(save.url, "/api/configuration-save");
+    const body = JSON.parse(save.options.body);
+    assert.deepEqual(body.descriptor, descriptor);
+    assert.deepEqual(body.expectedVersion, version);
+    assert.equal(body.permit, "grant");
+    assert.deepEqual(body.value, value);
+    assert.equal("keepalive" in save.options, false);
+  }
+  assert.equal(calls.length, 5);
+  const query = new URL(calls[0].url, "http://localhost").searchParams;
+  assert.equal(query.get("kind"), descriptor.kind);
+  assert.equal(query.get("projectId"), descriptor.projectId);
 });
 
 test("saveViewProfile does not use keepalive for profile autosave requests", async () => {

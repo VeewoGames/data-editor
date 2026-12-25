@@ -1,10 +1,15 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';import ts from 'typescript';
+import { ReferenceChanges } from '../src/editing/reference-changes.ts';
 const source=fs.readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('App.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),functions=new Map();
 (function visit(node){if(ts.isFunctionDeclaration(node)&&node.name)functions.set(node.name.text,node.getText(ast));ts.forEachChild(node,visit);})(ast);
-const names=['handleToggleFavoriteSharedViewIcon','markAutosaveDirty','collectAutosaveDirtyDomains','commitProfileSave','flushPendingProfileSave','flushBeforeDocumentTransition','handleSelectViewProfile','flushAutosaveTargets'];const js=ts.transpileModule(names.map(name=>functions.get(name)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+const names=['handleToggleFavoriteSharedViewIcon','markAutosaveDirty','collectAutosaveDirtyDomains','commitProfileSave','flushPendingProfileSave','flushBeforeDocumentTransition','handleSelectViewProfile','flushAutosaveTargets',
+ 'mutateSelectedViewProfile','currentSharedViewDraftState','hasSharedDrafts',
+ 'updateSharedViewDraftAndPersist','replaceSharedViewDraftStateAndPersist','normalizeUserViewProfile'];
+const js=ts.transpileModule(names.map(name=>functions.get(name)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
 const gate=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};const settle=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
-function harness(){const ref=current=>({current}),writes=[],state={dirty:true,status:'',autosave:'',selected:'User'},c={Error,Promise,String,cloneDataRoot:structuredClone,normalizeUserViewProfile:x=>x,
+function harness(){const ref=current=>({current}),writes=[],state={dirty:true,status:'',autosave:'',selected:'User'},c={Error,Promise,String,cloneDataRoot:structuredClone,cloneStoredSidebarTreeState:structuredClone,pendingReference:ref(null),
  activeProjectIdRef:ref('p'),selectedViewProfileNameRef:ref('User'),selectedViewProfileRef:ref({sidebarWidth:200}),saveRevisionRef:ref({document:0,'project-config':0,profile:1}),saveScopeEpochRef:ref(0),profileSavePromiseRef:ref(null),profileDirtyRef:ref(true),dataDirtyRef:ref(false),viewConfigDirtyRef:ref(false),missingCurrentProjectRef:ref(false),
+ referenceChanges:ref(new ReferenceChanges()),referenceTargets:ref({}),window:new EventTarget(),CustomEvent,
  modelRef:ref({root:{value:'old'},documentEtag:'etag-old'}),selectedPathRef:ref('data/a.json'),viewConfigRef:ref({fields:{}}),primaryKeySyncPlanRef:ref(null),autosaveInFlightRef:ref(false),savedDocumentRootRef:ref(null),commandSavingRef:ref(false),closingRef:ref(false),rebuildingRef:ref(false),restartingRef:ref(false),
  saveCoordinator:{markDirty:()=>{},flush:async()=>({outcome:'idle'})},flushActiveTextEditorDraft:()=>{},setProfileDirty:value=>state.dirty=value,setStatus:value=>state.status=value,setAutosaveState:value=>state.autosave=value,setSelectedViewProfileName:value=>state.selected=value,setDataDirty:()=>{},setViewConfigDirty:()=>{},
  resolvePrimaryKeySyncPlanForFlush:async()=>null,shouldInterceptPrimaryKeySyncPlan:()=>false,localProfileOptionValue:'__local__',
@@ -34,6 +39,58 @@ test('project configuration save cannot clear a newer configuration edit',async(
  const {c}=harness();c.viewConfigDirtyRef.current=true;const g=gate();c.saveViewConfig=()=>g.promise;const pending=c.flushAutosaveTargets('dirty',['project-config']);await settle();c.markAutosaveDirty('project-config');g.resolve({});await pending;assert.equal(c.viewConfigDirtyRef.current,true);
 });
 
-test('favorite icons use the dirty queue without an unhandled direct write',()=>{const {c,writes}=harness();let dirty=0;c.selectedViewProfileName='User';c.Set=Set;c.mutateSelectedViewProfile=fn=>{fn(c.selectedViewProfileRef.current);c.markAutosaveDirty('profile');dirty++;return c.selectedViewProfileRef.current;};c.handleToggleFavoriteSharedViewIcon('star');assert.equal(dirty,1);assert.equal(writes.length,0);assert.deepEqual(Array.from(c.selectedViewProfileRef.current.favoriteSharedViewIconIds),['star']);});
+function sharedProfileHarness() {
+  const {c, writes, state} = harness();
+  const queued = [];
+  c.selectedViewProfileName = 'User';
+  c.detailReorderPerfRef = {current: {active: false}};
+  c.setSelectedViewProfile = profile => state.profile = profile;
+  c.setViewDraftDirty = value => state.hasDrafts = value;
+  c.saveCoordinator.markDirty = domain => queued.push(domain);
+  c.profileDirtyRef.current = state.dirty = false;
+  c.selectedViewProfileRef.current = {favoriteSharedViewIconIds: ['home']};
+  return {c, writes, state, queued};
+}
+
+for (const action of ['update', 'replace']) {
+  test(action + ' shared draft queues once and retains the draft on profile save failure', async () => {
+    const {c, writes, state, queued} = sharedProfileHarness();
+    const draft = {lastActiveViews: {a: 'v'}, viewDrafts: {}, viewOrderDrafts: {},
+      structureDrafts: {a: {items: [{kind: 'view', viewId: 'v'}]}}};
+    if (action === 'update') c.updateSharedViewDraftAndPersist(() => draft);
+    else c.replaceSharedViewDraftStateAndPersist(draft);
+    assert.deepEqual(queued, ['profile']);
+    assert.equal(state.hasDrafts, true);
+    assert.equal(writes.length, 0);
+    const saving = c.flushAutosaveTargets('flush', ['profile']);
+    await settle();
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].snapshot.structureDrafts, draft.structureDrafts);
+    assert.deepEqual(writes[0].snapshot.favoriteSharedViewIconIds, ['home']);
+    writes[0].reject(new Error('disk denied'));
+    await assert.rejects(saving, /disk denied/);
+    assert.match(state.status, /视图设置保存失败.*disk denied/);
+    assert.equal(state.dirty, true);
+    assert.equal(c.selectedViewProfileRef.current.lastActiveViews.a, 'v');
+  });
+}
+
+test('favorite toggles preserve other icons and flush the latest profile once', async () => {
+  const {c, writes, state, queued} = sharedProfileHarness();
+  const original = c.selectedViewProfileRef.current;
+  c.handleToggleFavoriteSharedViewIcon('star');
+  assert.deepEqual(Array.from(state.profile.favoriteSharedViewIconIds), ['home', 'star']);
+  c.handleToggleFavoriteSharedViewIcon('home');
+  assert.deepEqual(original.favoriteSharedViewIconIds, ['home']);
+  assert.deepEqual(queued, ['profile', 'profile']);
+  assert.equal(writes.length, 0);
+  const saving = c.flushAutosaveTargets('flush', ['profile']);
+  await settle();
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].snapshot.favoriteSharedViewIconIds, ['star']);
+  writes[0].resolve({});
+  await saving;
+  assert.equal(state.dirty, false);
+});
 
 test('save failures identify the failed domain and preserve its dirty state',async()=>{for(const domain of ['document','project-config','profile']){const {c,writes,state}=harness();c.dataDirtyRef.current=domain==='document';c.viewConfigDirtyRef.current=domain==='project-config';c.profileDirtyRef.current=domain==='profile';c.saveDocument=async()=>{throw new Error('disk denied');};c.saveViewConfig=async()=>{throw new Error('disk denied');};const task=c.flushAutosaveTargets('flush',[domain]);if(domain==='profile'){await settle();writes[0].reject(new Error('disk denied'));}await assert.rejects(task,/disk denied/);assert.match(state.status,new RegExp((domain==='document'?'数据内容':domain==='profile'?'视图设置':'项目配置')+'保存失败'));assert.equal(c[domain==='document'?'dataDirtyRef':domain==='profile'?'profileDirtyRef':'viewConfigDirtyRef'].current,true);}});

@@ -1265,15 +1265,6 @@ test("ViewTabs and ViewFilterBar expose shared view controls in the expected row
   assert.match(stylesSource, /\.toolbar-search-actions\s*\{[\s\S]*width:/);
 });
 
-test("shared draft persistence uses dedicated helpers and visible error handling", async () => {
-  const appSource = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
-
-  assert.match(appSource, /function updateSharedViewDraftAndPersist\(/);
-  assert.match(appSource, /function replaceSharedViewDraftStateAndPersist\(/);
-  assert.match(appSource, /void commitProfileSave\(selectedViewProfileNameRef\.current!, selectedViewProfileRef\.current\)\.catch/);
-  assert.match(appSource, /structureDrafts:\s*Object\.fromEntries/);
-});
-
 test("Toolbar settings expose shared view collaboration mode controls", async () => {
   const toolbarSource = await readFile(new URL("../src/components/Toolbar.tsx", import.meta.url), "utf8");
   const appSource = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
@@ -1368,11 +1359,6 @@ test("shared view icon metadata exposes pack groups, base pack, and picker stora
 
   assert.match(clientSource, /export type SharedViewIconId =/);
   assert.match(clientSource, /favoriteSharedViewIconIds\?: SharedViewIconId\[\];/);
-  assert.match(clientSource, /const keepalive =/);
-  assert.match(clientSource, /TextEncoder/);
-  assert.match(clientSource, /byteLength <= 60_000/);
-  assert.match(clientSource, /export async function saveSharedViews[\s\S]*keepalive/);
-  assert.doesNotMatch(clientSource, /export async function saveViewProfile[\s\S]*keepalive/);
   assert.match(clientSource, /"borderAll"/);
   assert.match(clientSource, /"home"/);
   assert.match(clientSource, /"gamepad"/);
@@ -1481,14 +1467,6 @@ test("normalizeUserViewProfile keeps structure draft group icons", async () => {
   const appSource = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
 
   assert.match(appSource, /item\.kind === "group"[\s\S]*item\.icon \? \{ icon: item\.icon \} : \{\}/);
-});
-
-test("favorite icon profile updates retain the favorites array and save immediately", async () => {
-  const appSource = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
-
-  assert.match(appSource, /favoriteSharedViewIconIds:\s*\[\.\.\.\(current\.favoriteSharedViewIconIds \?\? \[\]\)\]/);
-  assert.match(appSource, /const nextProfile = mutateSelectedViewProfile\(\(draft\) => \{/);
-  assert.match(appSource, /void commitProfileSave\(selectedViewProfileNameRef\.current!, nextProfile\);/);
 });
 
 test("row action handle permanently replaces the legacy delete control toggle", async () => {
