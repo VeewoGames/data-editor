@@ -4,7 +4,7 @@ import path from "node:path";
 import { createProjectContext, resolveInsideRoot } from "./project-context.mjs";
 import { atomicWrite } from "./atomic-file.mjs";
 
-const MAX_PREVIEW_BYTES = 20 * 1024 * 1024;
+export const MAX_PREVIEW_BYTES = 20 * 1024 * 1024;
 
 export { resolveInsideRoot };
 

@@ -1,9 +1,25 @@
+// @purpose Avoid walking unrelated object trees during full-table validation.
+// @expect Configured wildcard paths still report broken links, with no visits to other trees.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildDocumentModel, getRows, setCellValue } from "../src/document-model.mjs";
 import { buildDocumentStore } from "../src/model/document-store.mjs";
 import { applyValidationIssueOverrides, buildIssueKey, buildValidationIssueMap, buildValidationSnapshot, patchValidationSnapshotForField, patchValidationSnapshotForRowField } from "../src/validation/issue-map.mjs";
 import { resolveValidationIssue } from "../src/validation/issue-lookup.mjs";
+
+test("only configured relation branches are traversed, including through arrays", () => {
+  let visits = 0;
+  const untouched = { get payload() { visits++; return "irrelevant"; } };
+  const key = "data/items.json:records:parts.*.target";
+  const issues = buildValidationIssueMap({
+    rows: [{ details: untouched, parts: [{ target: "bad", effects: untouched }] }],
+    fieldConfig: { displayTypes: {} }, relationIndexes: { [key]: new Set(["good"]) },
+    validationConfig: { primaryKeys: {}, relations: { [key]: { targetKey: "id" } } },
+    sourcePath: "data/items.json", collectionPath: "records",
+  });
+  assert.equal(issues["0:parts"].severity, "warning");
+  assert.equal(visits, 0);
+});
 
 test("buildIssueKey prefers rowId and falls back to rowIndex", () => {
   const collectionStore = {

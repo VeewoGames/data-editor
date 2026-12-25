@@ -107,8 +107,12 @@ export function ColumnHeader(props: ColumnHeaderProps) {
       }
       setIsTruncated(titleElement.scrollWidth - titleElement.clientWidth > 1);
     };
-    measureTitle();
-    if (typeof ResizeObserver === "undefined") return;
+    // The initial observer notification runs after layout, including for a
+    // newly observed title whose label changed without changing its width.
+    if (typeof ResizeObserver === "undefined") {
+      measureTitle();
+      return;
+    }
     const observer = new ResizeObserver(() => measureTitle());
     if (titleRef.current) observer.observe(titleRef.current);
     if (triggerRef.current) observer.observe(triggerRef.current);

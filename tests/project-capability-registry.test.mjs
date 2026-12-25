@@ -1,3 +1,5 @@
+// @purpose A read validates a shared manifest once, then projects every binding from that same snapshot.
+// @expect Matching IDs remain distinct, changes are visible on the next request and bad JSON is rejected.
 import assert from "node:assert/strict";
 import test from "node:test";
 import os from "node:os";
@@ -14,6 +16,36 @@ async function fixture(t, id) {
   await writeFile(path.join(root, ".data-editor", "project.json"), JSON.stringify({ version: 1, requires: { capabilityApi: 1 }, capabilities: { nestedSchemas: [], documentContracts: [], identityPolicies: [] } }));
   return { home, project: { id, root, dataSources: [{ id: "data", label: "Data", path: "data", kind: "relative" }], filePolicy: { includeExtensions: [".json"] } } };
 }
+
+test("nested bindings share validated resources for one request only", async (t) => {
+  const {home,project}=await fixture(t,"nested-read");
+  const dir=path.join(project.root,".data-editor");
+  const file=path.join(dir,"nested.json");
+  const nestedSchemas=Array.from({length:413},(_,i)=>({
+    id:"item-"+i, engine:"nested-schema-v1", manifest:".data-editor/nested.json",
+    match:{dataSourceId:"data",path:"items.json",collection:"records",rootField:"field"+i,nestedPath:[]},
+  }));
+  const definitions=Object.fromEntries(nestedSchemas.map(({id})=>[id,{schema:{title:id}}]));
+  await writeFile(file,JSON.stringify({schemas:definitions}));
+  await writeFile(path.join(dir,"project.json"),JSON.stringify({
+    version:1,requires:{capabilityApi:1},capabilities:{nestedSchemas,documentContracts:[],identityPolicies:[]}
+  }));
+  const registry=createProjectCapabilityRegistry({home});
+  assert.equal((await registry.resolve(project)).status,"active");
+  const first=await registry.readNestedSchemas(project);
+  assert.deepEqual(first.bindings.map(b=>b.definition),Object.values(definitions));
+  assert.equal(first.projectId,project.id);
+  assert.equal(first.generation,1);
+  await writeFile(file,JSON.stringify({schema:{title:"updated"}}));
+  const next=await registry.readNestedSchemas(project);
+  assert.equal(next.bindings[0].definition.schema.title,"updated");
+  assert.equal(next.bindings[0].definition,next.bindings[412].definition);
+  await writeFile(file,"{");
+  assert.equal((await registry.read(project)).error.code,"CAPABILITY_RESOURCE_INVALID_JSON");
+  assert.deepEqual((await registry.readNestedSchemas(project)).bindings,[]);
+  await unlink(file);
+  assert.equal((await registry.read(project)).error.code,"CAPABILITY_RESOURCE_MISSING");
+});
 
 test("registry isolates active generations by registry project id", async (t) => {
   const first = await fixture(t, "first");

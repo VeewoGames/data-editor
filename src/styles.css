@@ -149,6 +149,72 @@
   color: var(--template-keyword-alt-fg);
 }
 
+.inline-reference-field { position:relative; width:100%; min-width:0; }
+.inline-reference-field .detail-input[data-reference-editor],
+.table-text-cell-editor:has(.inline-reference-field):focus-within,
+.table-text-cell-editor:has(.inline-reference-field):focus-within::after {
+  background:var(--color-bg-surface);
+  color:var(--color-text-primary);
+  border-color:var(--color-border-default);
+}
+.table-text-cell-editor:has(.inline-reference-field) {
+  height:auto;
+  min-height:100%;
+  align-items:flex-start;
+}
+.inline-reference-field .inline-template-table-input {
+  overflow-wrap:anywhere;
+  max-height:40vh;
+  overflow-y:auto;
+}
+.inline-reference-field [data-reference-state] { cursor:pointer; }
+.inline-reference-notice, .inline-template-surface [data-reference-state="checking"],
+.inline-template-surface [data-reference-state="pending"] {
+  color:var(--color-text-muted); background:transparent;
+  text-decoration:underline dashed; text-underline-offset:3px;
+}
+.inline-reference-notice { font-size:var(--font-size-xs); }
+.inline-template-surface [data-template-link] {
+  border-radius:3px; padding:0 3px; box-decoration-break:clone; -webkit-box-decoration-break:clone;
+}
+.inline-template-surface [data-template-link][data-reference-state="valid"] {
+  color:#12695c; background:#d8f4ed;
+}
+:root[data-theme="dark"] .inline-template-surface [data-template-link][data-reference-state="valid"] {
+  color:#90e8d5; background:#194741;
+}
+.inline-template-surface [data-template-link][data-reference-state="valid"]::before {
+  content:""; display:inline-block; width:.88em; height:.88em; margin-right:.15em; vertical-align:-.08em;
+  background:currentColor;
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' viewBox='0 0 24 24'%3E%3Cpath d='M10 13a5 5 0 0 0 7 .5l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.5l-4 4a5 5 0 0 0 7 7l2-2'/%3E%3C/svg%3E") center/contain no-repeat;
+}
+.inline-template-surface [data-reference-state="invalid"] {
+  color:var(--template-unresolved-fg); background:var(--template-unresolved-bg);
+}
+.inline-template-surface [data-reference-state="invalid"]::before { content:"⚠ "; }
+.inline-reference-picker {
+  position:fixed; z-index:10000; width:min(390px, calc(100vw - 16px)); padding:6px;
+  background:var(--color-bg-surface); color:var(--color-text-primary); font-size:var(--font-size-sm);
+  border:1px solid var(--color-border-default); border-radius:8px; box-shadow:var(--color-shadow-panel);
+}
+.inline-reference-picker input { width:100%; background:var(--color-bg-app); color:inherit; padding:6px; }
+.inline-reference-info { padding:6px 8px; overflow-wrap:anywhere; }
+.inline-reference-types { display:flex; gap:4px; overflow:auto; padding:2px 0 6px; }
+.inline-reference-picker button {
+  color:inherit; font:inherit; padding:4px 8px; border:0; border-radius:4px; background:none;
+  white-space:nowrap; cursor:pointer;
+}
+.inline-reference-picker button:hover { background:var(--color-bg-hover); }
+.inline-reference-picker button:is([aria-selected="true"],[aria-pressed="true"]) {
+  background:var(--color-bg-accent-subtle); color:var(--color-bg-primary);
+}
+.inline-reference-picker [role="option"] {
+  position:absolute; left:0; width:100%; text-align:left; display:flex; flex-direction:column;
+  justify-content:center; align-items:stretch;
+}
+.inline-reference-picker [role="option"] > * { overflow:hidden; text-overflow:ellipsis; }
+.inline-reference-picker small { color:var(--color-text-muted); font-size:var(--font-size-xs); }
+
 .inline-template-surface [data-template-unresolved-raw] {
   background: var(--template-unresolved-bg);
   color: var(--template-unresolved-fg);
@@ -2824,6 +2890,13 @@ select {
   visibility: hidden;
 }
 
+/* This layer sizes the row even while the editor floats over it. Reserve
+   the first text line for an empty field, but let actual wrapping grow. */
+.text-cell-surface:is([data-text-cell-mode="editable-idle"], [data-text-cell-mode="editable-active"])
+  .text-cell-display-layer .inline-template-display:empty {
+  min-height: 1lh;
+}
+
 .text-cell-editor-overlay {
   inset: 0;
   overflow: visible;
@@ -2906,6 +2979,18 @@ select {
 
 .toolbar-spacer {
   flex: 1;
+}
+
+.toolbar .dependency-load-status {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.toolbar .dependency-load-status button {
+  color: var(--color-text-warning);
+  font-size: inherit;
 }
 
 .toolbar-search-actions {

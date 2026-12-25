@@ -40,7 +40,7 @@ export function validateDocumentContractCandidate(resolution, root) {
       continue;
     }
     const entries = compiled.collection.entryKind === "array" ? collection : [collection];
-    if (entries.length > documentContractGrammarLimits.maxCollectionEntries) {
+    if (entries.length > (compiled.collection.inlineReferenceLimit ?? documentContractGrammarLimits.maxCollectionEntries)) {
       issues.push(issue(binding.id, "DOCUMENT_CONTRACT_COLLECTION_CARDINALITY_EXCEEDED", basePath, "Contract collection evaluation exceeds the bounded cardinality."));
       continue;
     }
@@ -153,7 +153,7 @@ export function evaluateDocumentContractDerivedOutputs(resolution, root) {
     const collection = readPath(root, compiled.collection.path);
     if (!matchesEntryKind(collection, compiled.collection.entryKind)) continue;
     const entries = compiled.collection.entryKind === "array" ? collection : [collection];
-    if (entries.length > documentContractGrammarLimits.maxCollectionEntries) {
+    if (entries.length > (compiled.collection.inlineReferenceLimit ?? documentContractGrammarLimits.maxCollectionEntries)) {
       throw new DocumentContractRuntimeError("DOCUMENT_CONTRACT_DERIVED_OUTPUT_CARDINALITY_EXCEEDED", "Derived output evaluation exceeds the bounded collection cardinality.");
     }
     for (const declaration of compiled.derivedOutputs) {

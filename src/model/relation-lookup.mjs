@@ -1,6 +1,35 @@
 import { getRows } from "../document-model.mjs";
 import { buildRelationOptions } from "../relations.mjs";
 import { buildRelationIndex } from "../validation.mjs";
+import { listDocumentFieldsForCollection } from "./document-config.mjs";
+import { getPrimaryKeyField } from "./field-role.mjs";
+
+// Compile once per collection/configuration. Editing a reference to another
+// table changes the selected value, not the other table's candidate list.
+export function buildLookupInvalidation(file, collection, config, model) {
+  const policy = model?.draftPolicies?.[collection];
+  const fields = new Set([getPrimaryKeyField(config, file, collection), policy?.key, policy?.flag]);
+  if (collection === "$" && model?.rootKeyField) fields.add(model.rootKeyField);
+  for (const {fieldPath} of listDocumentFieldsForCollection(config, file, collection)) {
+    fields.add(fieldPath[0]);
+  }
+  const prefix = file + ":" + collection + ":";
+  let self = false;
+  for (const [source, target] of Object.entries(config.relations ?? {})) {
+    if (target.targetFile !== file || target.targetCollection !== collection) continue;
+    fields.add(target.targetKey);
+    if (!source.startsWith(prefix)) continue;
+    self = true;
+    fields.add(source.slice(prefix.length).split(".")[0]);
+    for (const title of target.titleFields ?? []) fields.add(title);
+  }
+  // Same-collection backlinks use name, *_name, title or the first field.
+  return (field, row) => {
+    if (!field || fields.has(field)) return true;
+    return self && (field === "name" || field === "title" || field.endsWith("_name")
+      || !row || Object.keys(row)[0] === field);
+  };
+}
 
 /**
  * @param {{

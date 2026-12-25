@@ -131,6 +131,7 @@ export const upgradeHistoryRequiredDeploymentFiles=Object.freeze([...new Set([..
  "src/identity-promotion-journal.mjs",
  "src/identity-promotion.mjs",
  "src/inline-template-context.mjs",
+ "src/inline-references.mjs",
  "src/job-supervisor.mjs",
  "src/json-codec.mjs",
  "src/model/backlink-grid.mjs",

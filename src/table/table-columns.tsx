@@ -3,7 +3,7 @@ import { InlineTemplateField } from '../detail/InlineTemplateField';
 import type { InlineTemplateDefinition } from '../detail/useInlineTemplateDefinitions';
 import { generatedFieldState } from "../view/derived-field-projection.mjs";
 import { createContext, memo, useContext, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
-import type { ColumnDef } from "@tanstack/react-table";
+import type { CellContext, ColumnDef } from "@tanstack/react-table";
 import { BacklinkCellViewer } from "./BacklinkCellViewer";
 import { CellRenderer } from "./CellRenderer";
 import { ColumnHeader } from "./ColumnHeader";
@@ -113,22 +113,25 @@ export function buildTableColumns(columnModels: TableColumnModel[]): ColumnDef<D
     accessorFn: (row) => row[columnModel.fieldName],
     size: columnModel.width,
     header: () => <MemoTableColumnHeaderView columnModel={columnModel} />,
-    cell: (ctx) => {
-      const value = ctx.getValue();
-      const rowIndex = ctx.row.index;
-      const originalRowIndex = Number(ctx.row.original.__rowIndex ?? rowIndex);
-      const rowId = String(ctx.row.original.__rowId ?? originalRowIndex);
-      return (
-        <MemoTableColumnCellView
-          columnModel={columnModel}
-          value={value}
-          row={ctx.row.original}
-          originalRowIndex={originalRowIndex}
-          rowId={rowId}
-        />
-      );
-    },
+    meta: { columnModel },
+    cell: TableColumnCell,
   }));
+}
+
+// flexRender treats the renderer as a component type. Keep it stable so column
+// updates preserve the active editor's DOM, native selection and undo stack.
+function TableColumnCell({ column, row, getValue }: CellContext<DataRecord, unknown>) {
+  const { columnModel } = column.columnDef.meta as { columnModel: TableColumnModel };
+  const originalRowIndex = Number(row.original.__rowIndex ?? row.index);
+  return (
+    <MemoTableColumnCellView
+      columnModel={columnModel}
+      value={getValue()}
+      row={row.original}
+      originalRowIndex={originalRowIndex}
+      rowId={String(row.original.__rowId ?? originalRowIndex)}
+    />
+  );
 }
 
 function useTableColumnsRuntime() {

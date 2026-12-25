@@ -62,15 +62,16 @@ export async function loadProjectCapabilityManifest(projectContextOrRoot) {
   }
 }
 
+// Only the product's fixed grammar is reusable. Each call still validates fresh project data.
+let validateManifest;
 export function normalizeManifest(value, projectContextOrRoot) {
   const context = createProjectContext(projectContextOrRoot);
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new ProjectCapabilityManifestError("CAPABILITY_MANIFEST_INVALID", "Capability manifest must be an object.");
   }
-  const ajv = new Ajv2020({ allErrors: true, strict: true });
-  const validate = ajv.compile(manifestSchema);
-  if (!validate(value)) {
-    throw new ProjectCapabilityManifestError("CAPABILITY_MANIFEST_SCHEMA_INVALID", "Capability manifest does not match the capability grammar.", validate.errors ?? []);
+  validateManifest ??= new Ajv2020({ allErrors: true, strict: true }).compile(manifestSchema);
+  if (!validateManifest(value)) {
+    throw new ProjectCapabilityManifestError("CAPABILITY_MANIFEST_SCHEMA_INVALID", "Capability manifest does not match the capability grammar.", validateManifest.errors ?? []);
   }
   if (value.version !== 1 || value.requires.capabilityApi !== capabilityApiVersion) {
     throw new ProjectCapabilityManifestError("CAPABILITY_API_UNSUPPORTED", "Capability manifest requires an unsupported capability API.");

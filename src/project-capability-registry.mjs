@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { atomicWrite } from "./atomic-file.mjs";
-import { capabilityManifestDigest, loadProjectCapabilityManifest } from "./project-capability-manifest.mjs";
+import { loadProjectCapabilityManifest } from "./project-capability-manifest.mjs";
 import { dataEditorHome } from "./project-registry.mjs";
 
 export function capabilityLkgPath(projectId, options = {}) {
@@ -41,7 +41,18 @@ export function createProjectCapabilityRegistry(options = {}) {
       states.set(projectId, next);
       return next;
     },
-    async read(project) { return resolveProjectCapabilityState(project,{...options,readOnly:true}); },
+    async read(project, contractRead) {
+      return resolveProjectCapabilityState(project, { ...options, readOnly: true, contractRead });
+    },
+    async readNestedSchemas(project) {
+      const nested = new Map();
+      const state = await resolveProjectCapabilityState(project, { ...options, readOnly: true, nested });
+      const bindings = state.status !== "active" ? [] : state.bindings.nestedSchemas.map(({ id, match, manifest }) => {
+        const resource = nested.get(manifest);
+        return { id, match, definition: resource?.schemas?.[id] ?? resource };
+      });
+      return { projectId: project.id, generation: state.generation, bindings };
+    },
     get(projectId) {
       return states.get(projectId) ?? null;
     },
@@ -105,7 +116,7 @@ async function compileCapabilityState(loaded, project, lkg, options) {
     if (lkg.status === "present") return degraded(project, lkg, loaded.error ?? { code: "CAPABILITY_UNKNOWN" });
     return { status: "manifest_invalid", projectId: project.id, generation: 0, bindings: emptyBindings(), manifestDigest: null, error: loaded.error ?? { code: "CAPABILITY_UNKNOWN" } };
   }
-  const resourceError = await validateDeclaredResources(project.root, loaded.manifest.capabilities);
+  const resourceError = await validateDeclaredResources(project.root, loaded.manifest.capabilities, options);
   if (resourceError) {
     return {
       status: "contract_invalid",
@@ -117,7 +128,7 @@ async function compileCapabilityState(loaded, project, lkg, options) {
     };
   }
   const rootDigest = digest({ root: path.resolve(project.root), dataSources: project.dataSources });
-  const bindingDigest = capabilityManifestDigest(loaded.manifest);
+  const bindingDigest = loaded.manifestDigest;
   const previous = lkg.status === "present" ? lkg.snapshot : null;
   const transitionError = validateBindingTransition(previous, loaded.manifest, bindingDigest);
   if (transitionError) return degraded(project, lkg, transitionError, loaded.manifest.capabilities, bindingDigest);
@@ -156,11 +167,11 @@ function validateBindingTransition(previous, manifest, manifestDigest) {
   if (!previous) return null;
   const previousBindings = allBindings(previous.bindings);
   const nextBindings = allBindings(manifest.capabilities);
-  const retained = new Set(nextBindings.map((binding) => binding.id));
+  const retained = new Map(nextBindings.map((binding) => [binding.id, binding]));
   const removed = previousBindings.filter((binding) => !retained.has(binding.id));
-  const changed = previousBindings.filter((binding) => retained.has(binding.id) && JSON.stringify(binding.match) !== JSON.stringify(nextBindings.find((candidate) => candidate.id === binding.id).match));
-  if (!removed.length && !changed.length) return null;
-  if (changed.length) return { code: "CAPABILITY_BINDING_REBIND_UNSUPPORTED", message: "Changing an existing capability binding identity requires a future controlled rebind operation." };
+  const changed = previousBindings.some((binding) => retained.has(binding.id) && JSON.stringify(binding.match) !== JSON.stringify(retained.get(binding.id).match));
+  if (!removed.length && !changed) return null;
+  if (changed) return { code: "CAPABILITY_BINDING_REBIND_UNSUPPORTED", message: "Changing an existing capability binding identity requires a future controlled rebind operation." };
   const transition = manifest.transition;
   const removedIds = removed.map((binding) => binding.id).sort();
   if (!transition
@@ -176,15 +187,29 @@ function allBindings(bindings) {
   return [...(bindings?.nestedSchemas ?? []), ...(bindings?.documentContracts ?? []), ...(bindings?.identityPolicies ?? []), ...(bindings?.generatedFields ?? []), ...(bindings?.projectProcesses ?? [])];
 }
 
-async function validateDeclaredResources(projectRoot, bindings) {
+async function validateDeclaredResources(projectRoot, bindings, { nested, contractRead }) {
+  // Retain only the request's projection inputs. Never put resources in the
+  // registry state, the last-known-good snapshot or a subsequent write.
+  const manifests = new Set(bindings.nestedSchemas.map((binding) => binding.manifest));
+  const selected = new Set();
+  if (contractRead) {
+    for (const binding of bindings.documentContracts) {
+      if (binding.match.dataSourceId !== contractRead.dataSourceId || binding.match.path !== contractRead.path) continue;
+      selected.add(binding.contract);
+      selected.add(binding.contractSchema);
+    }
+  }
   const resources = new Set([
-    ...bindings.nestedSchemas.map((binding) => binding.manifest),
+    ...manifests,
     ...bindings.documentContracts.flatMap((binding) => [binding.contract, binding.contractSchema]),
   ]);
   for (const relativePath of resources) {
     const target = path.resolve(projectRoot, relativePath);
     try {
-      JSON.parse(await readFile(target, "utf8"));
+      const bytes = await readFile(target);
+      const value = JSON.parse(bytes);
+      if (nested && manifests.has(relativePath)) nested.set(relativePath, value);
+      if (selected.has(relativePath)) contractRead.resources.set(target, { bytes, value });
     } catch (error) {
       if (error?.code === "ENOENT") return { code: "CAPABILITY_RESOURCE_MISSING", message: `Capability resource is missing: ${relativePath}.` };
       if (error instanceof SyntaxError) return { code: "CAPABILITY_RESOURCE_INVALID_JSON", message: `Capability resource contains invalid JSON: ${relativePath}.` };

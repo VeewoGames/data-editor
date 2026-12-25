@@ -37,6 +37,7 @@ export function createReadCoordinator(settings={}) {
    const response=await fetchImpl(job.url,{...job.init,headers,cache:'no-store',signal});
    if(signal.aborted||job.finished)return;
    let text;
+   let large=false;
    if(response.body?.getReader){
     const reader=response.body.getReader(),chunks=[];let bytes=0;
     const cancel=()=>{void reader.cancel().catch(()=>{});};signal.addEventListener('abort',cancel,{once:true});
@@ -49,14 +50,18 @@ export function createReadCoordinator(settings={}) {
       if(bytes>maxResponseBytes){await reader.cancel();throw failure('READ_RESPONSE_TOO_LARGE','读取响应超过处理上限。');}
       chunks.push(value);
      }
+     large=bytes>=2*1024*1024;
      const buffer=new Uint8Array(bytes);let offset=0;for(const chunk of chunks){buffer.set(chunk,offset);offset+=chunk.byteLength;}
      text=new TextDecoder().decode(buffer);
     }finally{signal.removeEventListener('abort',cancel);reader.releaseLock();}
    }else text=await response.text();
+   // Separate large UTF-8 decoding, JSON parsing and publication into browser tasks.
+   if(large)await new Promise(resolve=>setTimeout(resolve,0));
    if(signal.aborted||job.finished)return;
    let value;try{value=JSON.parse(text);}catch(error){throw Object.assign(error,{status:response.status});}
    if(!response.ok)throw Object.assign(new Error(value.error??`HTTP ${response.status}`),{status:response.status,code:value.code??null,field:value.field??null,details:value.details??null});
-   finish(job,null,value);
+   if(large)await new Promise(resolve=>setTimeout(resolve,0));
+   if(!signal.aborted&&!job.finished)finish(job,null,value);
   }catch(error){finish(job,error);}
  }
 

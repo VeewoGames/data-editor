@@ -7,6 +7,8 @@ import { icons } from "./icons";
 import { ExpandableSearch } from "./ExpandableSearch";
 
 type ToolbarProps = {
+  dependencyLoadState: Record<string, string>;
+  onRetryDependencies: () => void;
   snapshot: ToolbarSnapshot;
   onQueryChange: (value: string) => void;
   onSaveSharedViewPublish: () => void;
@@ -54,6 +56,30 @@ export type ToolbarSnapshot = {
 };
 
 const fontSizeOptions: UiPreferences["baseFontSize"][] = [14, 14.5, 15, 16];
+
+function DependencyStatus({ state, retry }: { state: Record<string, string>; retry: () => void }) {
+  const messages = Object.values(state);
+  const pending = messages.includes("loading");
+  const failure = messages.filter(message => message && message !== "loading").join(" / ");
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!pending) {
+      setSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSlow(true), 350);
+    return () => window.clearTimeout(timer);
+  }, [pending]);
+  if (failure) return (
+    <span role="status" className="dependency-load-status" title={failure}>
+      <button type="button" className="ghost-button" aria-label={"重试依赖加载，" + failure} onClick={retry}>
+        关联加载失败，重试
+      </button>
+    </span>
+  );
+  if (!pending || !slow) return null;
+  return <span role="status" className="dependency-load-status">关联数据加载中…</span>;
+}
 
 export function Toolbar(props: ToolbarProps) {
   const { snapshot } = props;
@@ -129,6 +155,7 @@ export function Toolbar(props: ToolbarProps) {
         ) : null}
       </div>
       <div className="toolbar-spacer" />
+      <DependencyStatus state={props.dependencyLoadState} retry={props.onRetryDependencies} />
       <span className="row-count">Visible {snapshot.visibleCount} / Total {snapshot.rowCount}</span>
       {autosaveLabel ? (
         <span className="dirty-pill">

@@ -1,7 +1,10 @@
+import { createFingerprintReader, prepareSavedRoot, yieldToBrowser } from './model/document-open.mjs';
 import { reuseEquivalentRelationIndexes } from './validation/stable-inputs.mjs';
 import { invalidateProjectReads, isReadInterruption, readJson } from './api/read-coordinator.mjs';
 import { projectTemplateSearchRow, isTemplateProtectedField } from './detail/inline-template-text.mjs';
-import { useInlineTemplateDefinitions } from './detail/useInlineTemplateDefinitions';
+import { useInlineTemplateDefinitions, type InlineTemplateDefinition } from './detail/useInlineTemplateDefinitions';
+import { ReferenceChanges, type ReferenceEdit } from './editing/reference-changes';
+import { referenceDirectory, reconsiderReferences } from './detail/inline-references.mjs';
 import { refreshCommandDocument } from "./editing/command-result-refresh.mjs";
 import { useGeneratedFields } from "./view/useGeneratedFields";
 import { presentEntryActionResult } from "./entry-action-result-presentation.mjs";
@@ -117,7 +120,7 @@ import { addField, addRow, buildDocumentModel, deleteField, deleteRow, getCollec
 import type { FieldDisplayType } from "./model/fieldTypes";
 import { defaultTypeFor, isCompatible, resolveCompatibleDisplayType } from "./model/fieldTypes";
 import type { RelationOption } from "./model/relations";
-import { buildRelationLookupState, relationLookupScope, relationLookupForScope } from "./model/relation-lookup.mjs";
+import { buildLookupInvalidation, buildRelationLookupState, relationLookupScope, relationLookupForScope } from "./model/relation-lookup.mjs";
 import { getBacklinkColumnsForView } from "./model/backlink-grid.mjs";
 import { buildBacklinkLookupState } from "./model/backlink-lookup.mjs";
 import { buildMaintenanceLookupState } from "./model/maintenance-lookup.mjs";
@@ -184,7 +187,6 @@ import {
   migrateFingerprintCache,
   readFingerprintCache,
   rewriteSharedViewsConfig,
-  updateFingerprintCache,
   writeFingerprintCache,
 } from "./path-migration.mjs";
 import {
@@ -600,53 +602,6 @@ function buildPathRewriteContext(input: {
   return context;
 }
 
-async function sha256Text(value: string) {
-  const bytes = new TextEncoder().encode(value);
-  const hashBuffer = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(hashBuffer)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function buildSchemaSignature(root: unknown) {
-  if (Array.isArray(root)) {
-    const firstRecord = root.find((item) => item && typeof item === "object" && !Array.isArray(item)) as Record<string, unknown> | undefined;
-    return `json:array:${Object.keys(firstRecord ?? {}).sort().join(",")}`;
-  }
-  if (root && typeof root === "object") {
-    return `json:object:${Object.keys(root as Record<string, unknown>).sort().join(",")}`;
-  }
-  return `json:${typeof root}`;
-}
-
-function extensionForPath(path: string) {
-  const fileName = path.split("/").at(-1) ?? path;
-  const index = fileName.lastIndexOf(".");
-  return index >= 0 ? fileName.slice(index) : "";
-}
-
-async function buildDataFileFingerprint(file: DataFile, projectId: string | null, signal?: AbortSignal) {
-  const model = await loadDocument(file.path, projectId, {signal,priority:"background"}) as DocumentModel;
-  const serializedRoot = JSON.stringify(model.root ?? null);
-  return {
-    path: file.path,
-    dataSourceId: file.dataSourceId ?? "default",
-    extension: extensionForPath(file.path),
-    size: file.size,
-    modifiedAt: file.modifiedAt,
-    contentHash: await sha256Text(serializedRoot),
-    schemaSignature: buildSchemaSignature(model.root),
-  };
-}
-
-async function refreshFingerprintCacheForFiles(cache: unknown, files: DataFile[], projectId: string | null, signal: AbortSignal) {
-  const normalizedCache = (cache ?? {}) as { version?: number; files?: Record<string, { size: number; modifiedAt: string }> };
-  const fingerprints: Array<Awaited<ReturnType<typeof buildDataFileFingerprint>>> = [];
-  for (const file of files) {
-    const cached = normalizedCache.files?.[file.path];
-    if (signal.aborted) return {changed:false,value:cache};
-    fingerprints.push(await buildDataFileFingerprint(file, projectId, signal));
-  }
-  return updateFingerprintCache(cache, files.filter((file) => fingerprints.some((fingerprint: { path: string }) => fingerprint.path === file.path)), fingerprints);
-}
 
 type PendingNestedOpenTarget = {
   rowId: string | null;
@@ -659,6 +614,7 @@ export function App() {
   const [files, setFiles] = useState<DataFile[]>([]);
   const [projects, setProjects] = useState<ProjectDefinition[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [historyNavigation, setHistoryNavigation] = useState(0);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   const [projectManagerOpen, setProjectManagerOpen] = useState(false);
   const [projectManagementBusy, setProjectManagementBusy] = useState(false);
@@ -767,6 +723,7 @@ export function App() {
   const openRequestRef = useRef(0);
   const documentReadAbortRef = useRef<AbortController | null>(null);
   const fingerprintWarmupAbortRef = useRef<AbortController | null>(null);
+  const offerLookupRef = useRef<((model: DocumentModel) => void) | null>(null);
   const workspaceLoadRequestRef = useRef(0);
   const maintenanceRequestRef = useRef(0);
   const filesRef = useRef<DataFile[]>([]);
@@ -789,9 +746,13 @@ export function App() {
   const profileDirtyRef = useRef(false);
   const relationIndexRequestRef = useRef(0);
   const backlinkRequestRef = useRef(0);
-  // Identity includes in-place edits: model identity alone does not advance on every edit.
+  // Table rendering advances on every edit. Only lookup inputs invalidate
+  // background reads and columns, including edits made in place.
+  const [dependencyRevision, bumpDependencyRevision] = useState(0);
+  const invalidatesLookups = useMemo(() => buildLookupInvalidation(selectedPath, collectionPath, viewConfig, model),
+    [selectedPath, collectionPath, model, viewConfig.relations, viewConfig.primaryKeys, viewConfig.documentFields]);
   const dependencyLoadContext = useMemo(() => ({ projectId: activeProjectId, path: selectedPath }),
-    [activeProjectId, selectedPath, collectionPath, model, tableRevision, viewConfig.relations, viewConfig.backlinks, viewConfig.primaryKeys]);
+    [activeProjectId, selectedPath, collectionPath, model, dependencyRevision, viewConfig.relations, viewConfig.backlinks, viewConfig.primaryKeys]);
   const dependencyLoadContextRef = useRef(dependencyLoadContext);
   useLayoutEffect(() => {
     dependencyLoadContextRef.current = dependencyLoadContext;
@@ -849,6 +810,10 @@ export function App() {
   const autosaveInFlightRef = useRef(false);
   const commandSavingRef = useRef(false);
   const activeTextEditorRef = useRef<ActiveTextEditorHandle | null>(null);
+  const pendingReference = useRef<string | null>(null);
+  const referenceChanges = useRef(new ReferenceChanges());
+  const referenceTargets = useRef<Record<string,Record<string,string>>>({});
+  const referenceTemplates = useRef<InlineTemplateDefinition[]>([]);
   const closingRef = useRef(false);
   const rebuildingRef = useRef(false);
   const restartingRef = useRef(false);
@@ -926,6 +891,17 @@ export function App() {
   const flushActiveTextEditorDraft = useCallback(() => {
     activeTextEditorRef.current?.flushDraft();
   }, []);
+  useEffect(() => {
+    const update = (event: Event) => {
+      const { identity, dirty } = (event as CustomEvent).detail;
+      if (dirty) {
+        pendingReference.current = identity;
+        markAutosaveDirty("document");
+      } else if (pendingReference.current === identity) pendingReference.current = null;
+    };
+    window.addEventListener('inline-reference-draft',update);
+    return () => window.removeEventListener('inline-reference-draft',update);
+  },[saveCoordinator]);
   const selectedCollectionKey = selectedPath ? buildCollectionKey(selectedPath, collectionPath) : null;
   const activeCollectionKey = selectedPath ? collectionConfigKey(selectedPath, collectionPath) : null;
   const activeSidebarPreferences = useMemo(() => (
@@ -1016,7 +992,12 @@ export function App() {
       sharedViewUrlResolutionRef.current.invalidProjectId = true;
       setFlashStatus("链接中的项目不存在，已打开默认项目。");
     }
-    setActiveProjectId(hasUrlProject ? pending?.projectId ?? null : registry.activeProjectId);
+    const nextProjectId = hasUrlProject ? pending?.projectId ?? null : registry.activeProjectId;
+    if (nextProjectId && nextProjectId === activeProjectIdRef.current && pending?.path) {
+      // History can change the file without changing projects.
+      setHistoryNavigation(value => value + 1);
+    }
+    setActiveProjectId(nextProjectId);
   }
 
   useEffect(() => {
@@ -1040,7 +1021,7 @@ export function App() {
   useEffect(() => {
     if (!activeProjectId) return;
     void reloadProjectWorkspace(activeProjectId);
-  }, [activeProjectId]);
+  }, [activeProjectId, historyNavigation]);
 
   useEffect(() => {
     if (!activeProjectId) {
@@ -1146,11 +1127,20 @@ export function App() {
     };
   }, [selectedPath, activeProjectId, viewConfig.documentFiles]);
 
+  async function loadLookupDocument(path: string, signal?: AbortSignal) {
+    const offer = offerLookupRef.current;
+    const result = await loadDocument(path, activeProjectId, signal ? { signal, priority: "background" } : {});
+    if (offer && offer === offerLookupRef.current && !signal?.aborted) offer(result);
+    return result;
+  }
+
   async function reloadProjectWorkspace(projectId: string) {
     const requestId = ++workspaceLoadRequestRef.current;
     fingerprintWarmupAbortRef.current?.abort();
     const warmupController = new AbortController();
     fingerprintWarmupAbortRef.current = warmupController;
+    offerLookupRef.current = null;
+    let warming = false;
     invalidateProjectReads(projectId);
     const isCurrentRequest = () => requestId === workspaceLoadRequestRef.current;
     const previousFiles = loadedProjectIdRef.current === projectId ? filesRef.current : [];
@@ -1180,6 +1170,21 @@ export function App() {
       if(!projectDefinition)throw new Error("项目配置已变化，请刷新项目列表。");
       const fingerprintScope=fingerprintProjectScope(projectDefinition);
       let fingerprintCache = readFingerprintCache(window.localStorage,fingerprintScope);
+      const fingerprints = createFingerprintReader(
+        (file:DataFile, signal:AbortSignal) => loadDocument(file.path,projectId,{signal,priority:"background"}),
+        (file:DataFile) => {
+          const current = modelRef.current;
+          if (!isCurrentRequest() || loadedProjectIdRef.current !== projectId ||
+              !current || current.sourcePath !== file.path || savedDocumentRootRef.current == null) return null;
+          return {root:savedDocumentRootRef.current,documentEtag:current.documentEtag};
+        },
+      );
+      const filesByPath = new Map(nextFiles.map(file => [file.path, file]));
+      offerLookupRef.current = document => {
+        if (!isCurrentRequest() || loadedProjectIdRef.current !== projectId) return;
+        const file = filesByPath.get(document.sourcePath);
+        if (file) fingerprints.offer(file, document);
+      };
       const rememberedFiles=selectFingerprintMigrationBaseline(previousFiles,previousFingerprintScope,fingerprintScope,fingerprintCache);
       const commitWorkspaceConfiguration=()=>{
       if (!isCurrentRequest()) return;
@@ -1209,14 +1214,26 @@ export function App() {
       };
       commitWorkspaceConfiguration();
       const initialTree=buildResolvedSidebarTree(nextFiles,profileNameForInitialOrder,normalizedInitialProfile,window.localStorage);
-      const pendingLocation=pendingSharedViewUrlLocationRef.current;
-      const initialUrlPath=(!pendingLocation?.projectId||pendingLocation.projectId===projectId)&&nextFiles.some(file=>file.path===pendingLocation?.path)?pendingLocation?.path:null;
-      const initialRemembered=initialUrlPath??currentPageContext.selectedPath??selectedPathRef.current;
+      // First paint may consume the pending URL while migration detection is still running.
+      // Both passes must resolve the same navigation, even after that ref is cleared.
+      const pendingUrlLocation = pendingSharedViewUrlLocationRef.current;
+      const urlPathCandidate = pendingUrlLocation?.projectId && pendingUrlLocation.projectId !== projectId
+        ? null
+        : pendingUrlLocation?.path ?? null;
+      const validUrlPath = urlPathCandidate && nextFiles.some(file => file.path === urlPathCandidate)
+        ? urlPathCandidate
+        : null;
+      if (urlPathCandidate && !validUrlPath) sharedViewUrlResolutionRef.current.invalidPath = true;
+      const initialRemembered=validUrlPath??currentPageContext.selectedPath??selectedPathRef.current;
       const earlyPath=initialRemembered&&!nextFiles.some(file=>file.path===initialRemembered)?null:findSidebarFallbackFilePath(initialTree,initialRemembered);
       if(earlyPath){
         loadedProjectIdRef.current=projectId;loadedFingerprintScopeRef.current=fingerprintScope;
-        const earlyOpened=await openDocumentAt(earlyPath,(earlyPath===initialUrlPath?pendingLocation?.collectionPath:earlyPath===currentPageContext.selectedPath?currentPageContext.collectionPath:undefined)??undefined,undefined,false,projectId);
-        if(earlyPath===initialUrlPath&&earlyOpened&&earlyOpened.collectionPath!==(pendingLocation?.collectionPath??'$'))sharedViewUrlResolutionRef.current.invalidCollectionPath=true;
+        const targetCollection = earlyPath === validUrlPath
+          ? pendingUrlLocation?.collectionPath ?? "$"
+          : earlyPath === currentPageContext.selectedPath ? currentPageContext.collectionPath : undefined;
+        const earlyOpened = await openDocumentAt(earlyPath, targetCollection, undefined, false, projectId);
+        if (earlyPath === validUrlPath && earlyOpened && earlyOpened.collectionPath !== targetCollection)
+          sharedViewUrlResolutionRef.current.invalidCollectionPath = true;
       }
       if(!isCurrentRequest())return;
       const migrationOpenRequest=openRequestRef.current;
@@ -1227,7 +1244,7 @@ export function App() {
           previousFiles: rememberedFiles,
           nextFiles,
           fingerprintCache,
-          readFingerprint: (file: DataFile) => buildDataFileFingerprint(file, projectId, migrationSignal),
+          readFingerprint: (file: DataFile) => fingerprints.read(file, migrationSignal),
         });
         if (!isCurrentRequest() || warmupController.signal.aborted) return;
         if(detection.report.skipped.some((item:any)=>item.reason==='fingerprint-read-failed'))setStatus('文件迁移检测未完成，原配置和选择已保留。');
@@ -1288,25 +1305,15 @@ export function App() {
       }
       if(migrationApplied)commitWorkspaceConfiguration();
       const sidebarTree = buildResolvedSidebarTree(nextFiles, profileNameForInitialOrder, normalizedInitialProfile, window.localStorage);
-      const pendingUrlLocation = pendingSharedViewUrlLocationRef.current;
-      const urlPathCandidate = pendingUrlLocation?.projectId && pendingUrlLocation.projectId !== projectId
-        ? null
-        : pendingUrlLocation?.path ?? null;
-      const validUrlPath = urlPathCandidate && nextFiles.some((file) => file.path === urlPathCandidate)
-        ? urlPathCandidate
-        : null;
-      if (urlPathCandidate && !validUrlPath) {
-        sharedViewUrlResolutionRef.current.invalidPath = true;
-      }
       const rememberedPath = validUrlPath ?? currentPageContext.selectedPath ?? selectedPathRef.current;
       const missingRememberedPath = rememberedPath && !nextFiles.some(file=>file.path===rememberedPath);
       const preferredPath = missingRememberedPath ? null : findSidebarFallbackFilePath(
         sidebarTree,
-        validUrlPath ?? currentPageContext.selectedPath ?? selectedPathRef.current,
+        rememberedPath,
       );
       if (!isCurrentRequest()) return;
       loadedProjectIdRef.current = projectId;
-      if (preferredPath && preferredPath!==earlyPath) {
+      if (preferredPath && preferredPath !== earlyPath && openRequestRef.current === migrationOpenRequest) {
         const targetCollection = preferredPath === validUrlPath
           ? (pendingUrlLocation?.collectionPath ?? "$")
           : preferredPath === currentPageContext.selectedPath
@@ -1326,14 +1333,21 @@ export function App() {
       loadedProjectIdRef.current = projectId;
       loadedFingerprintScopeRef.current=fingerprintScope;
       if (missingRememberedPath) setStatus(`原文件 ${rememberedPath} 已缺失，无法确认迁移，请选择文件。`);
+      warming = true;
       window.setTimeout(()=>{
         if(!isCurrentRequest()||warmupController.signal.aborted)return;
-        void refreshFingerprintCacheForFiles(fingerprintCache,nextFiles,projectId,warmupController.signal).then(result=>{
-          if(isCurrentRequest()&&!warmupController.signal.aborted&&result.changed)writeFingerprintCache(window.localStorage,result.value,fingerprintScope);
-        }).catch(error=>{if(!isReadInterruption(error)&&isCurrentRequest())setStatus('文件指纹后台更新失败：'+String(error.message));});
+        void fingerprints.warm(fingerprintCache,nextFiles,warmupController.signal).then(result=>{
+          if(!isCurrentRequest()||warmupController.signal.aborted)return;
+          if(result.changed)writeFingerprintCache(window.localStorage,result.value,fingerprintScope);
+          const failed=result.errors.find(({error})=>!isReadInterruption(error));
+          if(failed)setStatus("文件指纹后台更新失败："+failed.path+" "+String(failed.error instanceof Error ? failed.error.message : failed.error));
+        }).catch(error=>{if(!isReadInterruption(error)&&isCurrentRequest())setStatus('文件指纹后台更新失败：'+String(error.message));})
+          .finally(()=>{if(isCurrentRequest())offerLookupRef.current=null;});
       },0);
     } catch (error) {
       if (isCurrentRequest()) setStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (!warming && isCurrentRequest()) offerLookupRef.current = null;
     }
   }
 
@@ -1528,8 +1542,19 @@ export function App() {
       flushActiveTextEditorDraft();
       void saveCoordinator.flush("flush");
     }
+    function guardReferenceDraft(event:BeforeUnloadEvent) {
+      if (!Object.keys(referenceTargets.current).length ||
+          (!pendingReference.current && !dataDirtyRef.current)) return;
+      event.preventDefault();
+      event.returnValue=true;
+      onPageHide();
+    }
+    window.addEventListener("beforeunload",guardReferenceDraft);
     window.addEventListener("pagehide", onPageHide);
-    return () => window.removeEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("beforeunload",guardReferenceDraft);
+      window.removeEventListener("pagehide",onPageHide);
+    };
   }, [flushActiveTextEditorDraft, saveCoordinator]);
 
   useEffect(() => {
@@ -1731,7 +1756,7 @@ export function App() {
   }
 
   function hasUnsavedChanges() {
-    return dataDirtyRef.current || viewConfigDirtyRef.current || profileDirtyRef.current || viewDraftDirtyRef.current;
+    return !!pendingReference.current || dataDirtyRef.current || viewConfigDirtyRef.current || profileDirtyRef.current || viewDraftDirtyRef.current;
   }
 
   function markAutosaveDirty(domain: AutosaveDomain) {
@@ -1741,7 +1766,7 @@ export function App() {
 
   function collectAutosaveDirtyDomains(): AutosaveDomain[] {
     const dirtyDomains: AutosaveDomain[] = [];
-    if (dataDirtyRef.current) dirtyDomains.push("document");
+    if (dataDirtyRef.current || pendingReference.current) dirtyDomains.push("document");
     if (viewConfigDirtyRef.current) dirtyDomains.push("project-config");
     if (profileDirtyRef.current && selectedViewProfileNameRef.current) dirtyDomains.push("profile");
     return dirtyDomains;
@@ -1830,14 +1855,16 @@ export function App() {
     const readController = new AbortController();
     documentReadAbortRef.current = readController;
     let documentModel: DocumentModel;
+    let savedRoot: unknown;
     try {
       const [loaded,templates]=await Promise.all([
         loadDocument(path, projectId, {fresh:true,signal:readController.signal}),
-        readJson('/api/inline-template-definitions?'+new URLSearchParams({projectId:projectId??''}),{signal:readController.signal}),
+        readJson('/api/inline-template-definitions?'+new URLSearchParams({projectId:projectId??'',file:path}),{signal:readController.signal}),
       ]);
       if(!Array.isArray(templates.templates))throw new Error('编辑配置格式无效。');
+      savedRoot = await prepareSavedRoot(loaded.root,readController.signal);
       if(requestId!==openRequestRef.current)return null;
-      setInlineTemplateSource({projectId,templates:templates.templates});
+      applyTemplates(path,projectId,templates.templates);
       documentModel=loaded;
     } catch (error) {
       if (requestId !== openRequestRef.current || readController.signal.aborted) return null;
@@ -1854,10 +1881,25 @@ export function App() {
       return null;
     }
     if (requestId !== openRequestRef.current) return null;
-    if(documentModel.collections.some(collection=>collection.rowCount>10000)){await new Promise<void>(resolve=>window.requestAnimationFrame(()=>resolve()));if(requestId!==openRequestRef.current)return null;}
+    if (documentModel.collections.some(collection=>collection.rowCount>512)) {
+      await yieldToBrowser();
+      if(requestId!==openRequestRef.current || readController.signal.aborted)return null;
+    }
     const nextCollection = resolveDocumentCollection(documentModel, targetCollection);
     const nextRows = getRows(documentModel, nextCollection) as DataRecord[];
+    // Start the shared directory before the first visible cells request it.
+    if (nextRows.length > 512) {
+      for (const template of referenceTemplates.current) {
+        if (template.file === path && template.collection === nextCollection && template.references) {
+          referenceDirectory(template.references);
+        }
+      }
+    }
     const nextStore = buildDocumentStoreTyped({ documentId: path, model: documentModel });
+    if (nextRows.length>512) {
+      await yieldToBrowser();
+      if(requestId!==openRequestRef.current || readController.signal.aborted)return null;
+    }
     prebuiltDocumentStoreRef.current = {
       documentId: path,
       model: documentModel,
@@ -1870,7 +1912,9 @@ export function App() {
     const nextSelectedRowId = targetRowId
       ?? (nextSelectedRowIndex == null ? null : (nextStore.collections.get(nextCollection)?.rowViews[nextSelectedRowIndex]?.rowId ?? null));
     modelRef.current = documentModel;
-    savedDocumentRootRef.current = cloneDataRoot(documentModel.root);
+    savedDocumentRootRef.current = savedRoot;
+    referenceChanges.current.reset();
+    pendingReference.current = null;
     setModel(documentModel);
     setCollectionPath(nextCollection);
     setSelectedRowIndex(nextSelectedRowIndex);
@@ -1965,13 +2009,13 @@ export function App() {
       collectionPath,
       selectedRow,
       selectedSourceRowIndex,
-      selectedRowLabel: getRecordTitle(selectedRow, titleField ? [titleField] : [], selectedSourceRowIndex ?? null),
+      selectedRowLabel: maintenanceTitle,
       model,
       rows,
       savedRoot: savedDocumentRootRef.current,
       viewConfig,
       activeProjectId,
-      loadDocument: (path) => loadDocument(path, activeProjectId),
+      loadDocument: (path) => loadLookupDocument(path),
     });
     if (requestId !== maintenanceRequestRef.current) {
       finalizeDetailReorderAsyncSegment("maintenance");
@@ -1981,6 +2025,47 @@ export function App() {
     setPrimaryKeyImpacts(nextState.primaryKeyImpacts);
     setPrimaryKeySyncPlan(nextState.primaryKeySyncPlan);
     finalizeDetailReorderAsyncSegment("maintenance");
+  }
+
+  function applyTemplates(file:string,projectId:string|null,templates:any[]) {
+    referenceTemplates.current=templates;
+    referenceTargets.current = {};
+    for (const template of templates) {
+      if (template.file===file && template.references) {
+        referenceTargets.current[template.field]=Object.fromEntries(
+          template.references.map((ref:{type:string;version:string})=>[ref.type,ref.version]));
+      }
+    }
+    setInlineTemplateSource({projectId,templates});
+  }
+
+  async function refreshReferenceTargets(file:string,projectId:string|null,conflict=false) {
+    const request = openRequestRef.current;
+    const query = new URLSearchParams({projectId:projectId??'',file});
+    const data = await readJson('/api/inline-template-definitions?'+query,{fresh:true});
+    const current=()=>request===openRequestRef.current && file===selectedPathRef.current && projectId===activeProjectIdRef.current;
+    if (!current()) return;
+    if(conflict) {
+      for(const template of data.templates) {
+        if(template.file!==file || !template.references) continue;
+        const old=referenceTemplates.current.find(t=>t.file===file && t.field===template.field && t.collection===template.collection);
+        if(!old?.references) continue;
+        const next=referenceDirectory(template.references);
+        const previous=referenceDirectory(old.references);
+        for (const index of [previous,next]) if(!index.ready) await new Promise<void>(resolve=>index.subscribe(resolve));
+        if(!current()) return;
+        flushActiveTextEditorDraft();
+        if(pendingReference.current) throw new Error('请完成输入后重新核对引用');
+        if(referenceChanges.current.reconcile(savedDocumentRootRef.current,template,
+          (source,saved)=>reconsiderReferences(source,saved,previous,next))) {
+          bumpDataRevision(v=>v+1);
+          bumpTableRevision(v=>v+1);
+          bumpDependencyRevision(v=>v+1);
+          markAutosaveDirty('document');
+        }
+      }
+    }
+    applyTemplates(file,projectId,data.templates);
   }
 
   function invalidateDependencyLoads(kind?: "relations" | "backlinks") {
@@ -2016,11 +2101,11 @@ export function App() {
     const perfGeneration = perfState.generation;
     if (perfState.active && perfState.awaitingBacklinks) markPerf("detail-reorder:before-backlinks");
     try {
-      setDependencyLoadState(current => ({ ...current, backlinks: getBacklinkColumnsForView({ targetFile: selectedPath, targetCollection: collectionPath, viewConfig }).length ? "反向关联加载中…" : "" }));
+      setDependencyLoadState(current => ({ ...current, backlinks: getBacklinkColumnsForView({ targetFile: selectedPath, targetCollection: collectionPath, viewConfig }).length ? "loading" : "" }));
       const rows = getRows(model, collectionPath) as DataRecord[];
       const { backlinkColumns, backlinkValuesByRowId, errors } = await buildBacklinkLookupState({
         targetFile: selectedPath, targetCollection: collectionPath, rows, viewConfig, activeModel: model,
-        loadDocument: (path) => loadDocument(path, activeProjectId, { signal: controller.signal, priority: "background" }),
+        loadDocument: (path) => loadLookupDocument(path, controller.signal),
       });
       if (!isCurrent()) return;
       setBacklinkColumns(backlinkColumns as BacklinkGridColumn[]);
@@ -2032,6 +2117,15 @@ export function App() {
       if (isCurrent() && detailReorderPerfRef.current.generation === perfGeneration) finalizeDetailReorderAsyncSegment("backlinks");
     }
   }
+
+  useEffect(()=>{
+    function open(event:Event) {
+      const {config,id}=(event as CustomEvent).detail;
+      void handleOpenRelationTarget(config,id);
+    }
+    window.addEventListener('open-inline-reference',open);
+    return ()=>window.removeEventListener('open-inline-reference',open);
+  },[selectedPath,model,activeProjectId]);
 
   async function handleOpenRelationTarget(config: RelationConfig, value: string | number) {
     try {
@@ -2066,12 +2160,12 @@ export function App() {
     relationReadAbortRef.current = controller;
     const isCurrent = () => isDependencyContextCurrent() && requestId === relationIndexRequestRef.current && !controller.signal.aborted;
     try {
-      setDependencyLoadState(current => ({ ...current, relations: Object.keys(config.relations ?? {}).some(key => key.startsWith(`${selectedPath}:${collectionPath}:`)) ? "关联候选加载中…" : "" }));
+      setDependencyLoadState(current => ({ ...current, relations: Object.keys(config.relations ?? {}).some(key => key.startsWith(`${selectedPath}:${collectionPath}:`)) ? "loading" : "" }));
       const resultScope = relationLookupScope(activeProjectId, selectedPath, collectionPath, config.relations);
       const { relationIndexes: indexes, relationOptions: optionsByKey, errors } = await buildRelationLookupState({
         relations: config.relations, activeFilePath: selectedPath, activeModel: model,
         sourceFilePath: selectedPath, sourceCollectionPath: collectionPath,
-        loadDocument: (path: string) => loadDocument(path, activeProjectId, { signal: controller.signal, priority: "background" }),
+        loadDocument: (path: string) => loadLookupDocument(path, controller.signal),
       });
       if (!isCurrent()) return;
       setLoadedRelationScope(resultScope);
@@ -2467,7 +2561,7 @@ export function App() {
     }
     return { type: "row-field" as const, rowId, rowIndex, fieldName };
   }
-  const generatedFields = useGeneratedFields(activeProjectId, selectedPath, collectionPath, model?.documentEtag, dataDirty);
+  const generatedFields = useGeneratedFields(activeProjectId, model ? selectedPath : null, collectionPath, model?.documentEtag, dataDirty);
   const projectionContext = useMemo(() => ({ sourcePath: selectedPath, collectionPath, generated: generatedFields, dirty: dataDirty, declarationPending: Boolean(activeProjectId && selectedPath && !generatedFields) }), [activeProjectId, selectedPath, collectionPath, generatedFields, dataDirty]);
   const generatedDisplayTypes = useMemo(() => Object.fromEntries((generatedFields?.fields ?? []).map((field) => [field.name, "Checkbox"])) as Record<string, FieldDisplayType>, [generatedFields]);
   const allFields = useMemo(
@@ -2537,8 +2631,10 @@ export function App() {
     const candidates=draftPolicy && draftFilter!=="all"
       ? viewEngineRows.filter(entry=>(entry.row[draftPolicy.flag]===true)===(draftFilter==="draft"))
       : viewEngineRows;
+    const {query, filters, sorts} = activeViewRenderState;
+    const needsReadableText = inlineTemplates.length && (query || filters.topLevelRules?.length !== 0 || filters.advancedRoot || sorts.length);
     const nextViewResult = runViewTyped({
-      rows: inlineTemplates.length ? candidates.map(entry=>({...entry,row:projectTemplateSearchRow(entry.row,inlineTemplates)})) : candidates,
+      rows: needsReadableText ? candidates.map(entry=>({...entry,row:projectTemplateSearchRow(entry.row,inlineTemplates)})) : candidates,
       query: activeViewRenderState.query,
       candidateRowIds: null,
       filters: activeViewRenderState.filters,
@@ -2667,9 +2763,6 @@ export function App() {
     if (nextSelection.nextRowIndex !== selectedRowIndex) setSelectedRowIndex(nextSelection.nextRowIndex);
     if (nextSelection.nextRowId !== selectedRowIdState) setSelectedRowIdState(nextSelection.nextRowId);
   }, [collectionStore, selectedRowIdState, selectedRowIndex]);
-  useEffect(() => {
-    void loadMaintenanceInfo();
-  }, [selectedPath, collectionPath, selectedRowId, selectedSourceRowIndex, selectedRow, viewConfig.relations, tableRevision]);
   const hiddenFields = useMemo(() => allFields.filter((field) => tableFieldConfig.hidden.has(field)), [allFields, tableFieldConfig.hidden]);
   const hiddenFieldLabels = useMemo(
     () => Object.fromEntries(hiddenFields.map((field) => [field, fieldViewConfigs[field]?.presentation?.label ?? field])),
@@ -2686,6 +2779,14 @@ export function App() {
   useEffect(() => {
     titleFieldRef.current = titleField;
   }, [titleField]);
+  // Row projections can be recreated by an unrelated text edit. Use the
+  // actual selection and label; key/document changes advance dependencyRevision.
+  const maintenanceTitle = selectedRow
+    ? getRecordTitle(selectedRow, titleField ? [titleField] : [], selectedSourceRowIndex ?? null)
+    : null;
+  useEffect(() => {
+    void loadMaintenanceInfo();
+  }, [dependencyLoadContext, selectedRowId, selectedSourceRowIndex, viewConfig.documentFields, maintenanceTitle]);
   const relationConfigKey = useMemo(
     () => selectedPath && relationConfigField
       ? buildRelationKey({ sourceFile: selectedPath, sourceCollection: collectionPath, fieldPath: [relationConfigField] })
@@ -3285,11 +3386,13 @@ export function App() {
     document.querySelector(`.data-table tbody tr[data-row-id="${selectedRowId}"]`)?.classList.add("selected-row");
   }, [selectedRowId, collectionPath, visibleRowIds]);
 
-  function mutate(mutator: () => void) {
+  function mutate(mutator: () => void, edit?: ReferenceEdit, refreshLookups = true) {
     if (validationInvalidationRef.current.type !== "row-field") {
       validationInvalidationRef.current = { type: "full" };
     }
     mutator();
+    referenceChanges.current.record(edit);
+    if (refreshLookups) bumpDependencyRevision(value => value + 1);
     dataDirtyRef.current = true;
     setDataDirty(true);
     markAutosaveDirty("document");
@@ -3327,6 +3430,8 @@ export function App() {
     let changed = false;
     if (mutateData) {
       mutateData();
+      bumpDependencyRevision(value => value + 1);
+      referenceChanges.current.record();
       dataDirtyRef.current = true;
       setDataDirty(true);
       markAutosaveDirty("document");
@@ -3839,7 +3944,8 @@ export function App() {
     const nextEdit = resolveCellEditWrite(rowIndex, null, fieldName, value);
     updateValidationIssueOverride(rowIndex, null, fieldName, nextEdit.issue);
     validationInvalidationRef.current = resolveValidationInvalidation(fieldName, null, rowIndex);
-    mutate(() => setCellValue(model, collectionPath, rowIndex, fieldName, nextEdit.value));
+    mutate(() => setCellValue(model, collectionPath, rowIndex, fieldName, nextEdit.value),
+      undefined, invalidatesLookups(fieldName, rows[rowIndex]));
   }
 
   function handleEditCellByRowId(rowId: string, fieldName: string, value: unknown) {
@@ -3855,7 +3961,12 @@ export function App() {
     const nextEdit = resolveCellEditWrite(null, rowId, fieldName, value);
     updateValidationIssueOverride(null, rowId, fieldName, nextEdit.issue);
     validationInvalidationRef.current = resolveValidationInvalidation(fieldName, rowId, null);
-    mutate(() => setCellValueByRowId({ model, store: documentStore, collectionPath, rowId, fieldName, value: nextEdit.value }));
+    const key = (mapping as {key?:string}|undefined)?.key;
+    const id = key && liveRow?.[key];
+    const edit = mapping?.references && key && typeof id==='string' && collectionPath!=='$'
+      ? {collection:collectionPath,key,id,field:fieldName,value:nextEdit.value} : undefined;
+    mutate(() => setCellValueByRowId({ model, store: documentStore, collectionPath, rowId, fieldName, value: nextEdit.value }),
+      edit, invalidatesLookups(fieldName, liveRow));
   }
 
   function handleTableEditCell(rowIndex: number, rowId: string | null, fieldName: string, value: unknown) {
@@ -5755,6 +5866,11 @@ export function App() {
   }
 
   async function flushAutosaveTargets(_reason: string, dirtyDomains: AutosaveDomain[]) {
+    if (pendingReference.current) {
+      if (_reason!=='flush') return {outcome:"deferred"} as const;
+      flushActiveTextEditorDraft();
+      if (pendingReference.current) return {outcome:"deferred"} as const;
+    }
     if (missingCurrentProjectRef.current) return { outcome: "deferred" } as const;
     const currentModel = modelRef.current;
     const currentSelectedPath = selectedPathRef.current;
@@ -5770,7 +5886,7 @@ export function App() {
     let currentPrimaryKeySyncPlan = primaryKeySyncPlanRef.current;
     if (!dirtyDomains.length) return { outcome: "idle" } as const;
     if (commandSavingRef.current || closingRef.current || rebuildingRef.current || restartingRef.current) return { outcome: "deferred" } as const;
-    if (currentDataDirty && currentModel && currentSelectedPath && !currentPrimaryKeySyncPlan) {
+    if (currentDataDirty && currentModel && currentSelectedPath && !currentPrimaryKeySyncPlan && !referenceChanges.current.incremental) {
       currentPrimaryKeySyncPlan = await resolvePrimaryKeySyncPlanForFlush(currentModel, currentSelectedPath, currentViewConfig);
     }
     if (currentDataDirty && currentModel && currentSelectedPath && shouldInterceptPrimaryKeySyncPlan(currentPrimaryKeySyncPlan, currentDataDirty, false)) {
@@ -5810,12 +5926,21 @@ export function App() {
     try {
       if (dirtyDomains.includes("document") && currentDataDirty && currentModel && currentSelectedPath) {
         savingDomain = "document";
-        const rootSnapshot = cloneDataRoot(currentModel.root);
-        const saveResult = await saveDocument(currentSelectedPath, rootSnapshot, currentProjectId, currentModel.documentEtag);
+        const delta=referenceChanges.current.snapshot(savedDocumentRootRef.current);
+        const rootSnapshot = delta?.root ?? cloneDataRoot(currentModel.root);
+        const targets=referenceTargets.current;
+        const references=Object.keys(targets).length ? {targets,edits:delta?.patches} : undefined;
+        const saveResult = await saveDocument(currentSelectedPath, rootSnapshot, currentProjectId, currentModel.documentEtag,undefined,references);
         if (saveResult.documentEtag) currentModel.documentEtag = saveResult.documentEtag;
         if (currentProjectId === activeProjectIdRef.current && currentSelectedPath === selectedPathRef.current && currentModel === modelRef.current && epoch === saveScopeEpochRef.current) {
           savedDocumentRootRef.current = rootSnapshot;
-          if (revisions.document === saveRevisionRef.current.document) {
+          if (references && !delta) {
+            void refreshReferenceTargets(currentSelectedPath,currentProjectId).catch(()=>setStatus('候选刷新失败，请重新打开文件'));
+          }
+          if (revisions.document === saveRevisionRef.current.document && !pendingReference.current) {
+            referenceChanges.current.reset();
+            if(references) window.dispatchEvent(new CustomEvent('inline-reference-receipt',{detail:saveResult.pendingReferences?'草稿已保存':'已保存'}));
+            if(references) setStatus(saveResult.pendingReferences?'草稿已保存，请处理待绑定引用':'正文已保存');
             dataDirtyRef.current = false;
             setDataDirty(false);
           }
@@ -5836,6 +5961,11 @@ export function App() {
       return { outcome: "saved" } as const;
     } catch (error) {
       if (currentProjectId === activeProjectIdRef.current && epoch === saveScopeEpochRef.current) {
+        if (savingDomain==='document' && revisions.document===saveRevisionRef.current.document)
+          window.dispatchEvent(new CustomEvent('inline-reference-receipt',{detail:'保存失败'}));
+        if (currentSelectedPath && (error as {code?:string}).code==='INLINE_REFERENCE_STALE') {
+          await refreshReferenceTargets(currentSelectedPath,currentProjectId,true);
+        }
         const label = savingDomain === "profile" ? "视图设置" : savingDomain === "project-config" ? "项目配置" : "数据内容";
         setStatus(label + "保存失败：" + (error instanceof Error ? error.message : String(error)));
       }
@@ -5885,6 +6015,12 @@ export function App() {
     setCommandSaving(true);
     setStatus("");
     try {
+      const stableFiles=new Set(inlineTemplateSource?.templates.flatMap(t=>t.referenceFiles??[]));
+      if(snapshot.pendingSaves.some(item=>stableFiles.has(item.path))){
+        setPrimaryKeySyncDialogOpen(false);
+        setStatus('主键同步涉及稳定引用，已在写入前停止。请保留原 ID，单独核对引用影响。');
+        return;
+      }
       const result = await saveDocuments(snapshot.pendingSaves, activeProjectId);
       setPrimaryKeySyncResult(result);
       if (!result.ok) {
@@ -6203,6 +6339,11 @@ export function App() {
       <section className="workspace">
         <Toolbar
           snapshot={toolbarSnapshot}
+          dependencyLoadState={dependencyLoadState}
+          onRetryDependencies={() => {
+            if (dependencyLoadState.relations && dependencyLoadState.relations !== "loading") void loadRelationIndexes(viewConfig);
+            if (dependencyLoadState.backlinks && dependencyLoadState.backlinks !== "loading") void loadBacklinkGridData();
+          }}
           onQueryChange={handleToolbarQueryChange}
           onSaveSharedViewPublish={() => void handleSaveViewForEveryone()}
           onChangeSharedViewCollaborationMode={(mode) => { void handleChangeSharedViewCollaborationMode(mode); }}
@@ -6280,7 +6421,6 @@ export function App() {
                 </Profiler>
               ) : null}
               <Profiler id="data-table" onRender={handleDetailReorderProfilerRender}>
-            {Object.values(dependencyLoadState).some(Boolean) ? <div className="dependency-load-status" role="status">{Object.values(dependencyLoadState).filter(Boolean).join(' / ')} <button type="button" onClick={()=>{void loadRelationIndexes(viewConfig);void loadBacklinkGridData();}}>重试依赖加载</button></div> : null}
             {draftControls()}
             <DataTable
                   draftFlag={draftPolicy?.flag}
@@ -6401,7 +6541,6 @@ export function App() {
                 onDismiss={dismissPrimaryKeyCandidates}
               />
             ) : null}
-            {Object.values(dependencyLoadState).some(Boolean) ? <div className="dependency-load-status" role="status">{Object.values(dependencyLoadState).filter(Boolean).join(' / ')} <button type="button" onClick={()=>{void loadRelationIndexes(viewConfig);void loadBacklinkGridData();}}>重试依赖加载</button></div> : null}
             {draftControls()}
             <DataTable
               draftFlag={draftPolicy?.flag}

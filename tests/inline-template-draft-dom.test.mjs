@@ -155,6 +155,7 @@ test('cost containing extra text rejects partial inner-effect copy; encoded and 
   for(const text of ['Main.&lt;cost&gt;literal&lt;/cost&gt;','Main.<cost>unfinished','Main.<cost></cost>']){
    await page.setContent('<div id="root"></div><button id="outside">Outside</button>');await page.addScriptTag({content:script});
    await page.evaluate(source=>window.renderFixture({identity:'fixture:'+source+':en',source}),text);
+   await editor.waitFor();
    await page.waitForFunction(text=>document.querySelector('[role="textbox"]').textContent===(text.endsWith('<cost></cost>')?'Main.':text.includes('&lt;')?text.replaceAll('&lt;','<').replaceAll('&gt;','>'):text),text);
    if(!text.endsWith('<cost></cost>'))await page.waitForFunction(()=>!document.querySelector('[data-template-section]'));
    await editor.focus();await page.keyboard.press('Control+Home');await page.keyboard.type('!');await page.locator('#outside').click();

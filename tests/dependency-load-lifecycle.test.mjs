@@ -50,7 +50,7 @@ function harness({idle=true,backlinkBuild=buildBacklinkLookupState,relationBuild
   finalizeDetailReorderAsyncSegment:()=>state.finalized++,markPerf:()=>{},
   getRows:model=>model.root,buildBacklinkLookupState:backlinkBuild,buildRelationLookupState:relationBuild,
   getBacklinkColumnsForView,relationLookupScope,reuseEquivalentRelationIndexes,
-  loadDocument:async()=>{state.reads++;return buildDocumentModel([{id:'t',name:'Target'}],'json');},
+  loadLookupDocument:async()=>{state.reads++;return buildDocumentModel([{id:'t',name:'Target'}],'json');},
   window:{setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:()=>{},cancelIdleCallback:()=>{}}
  };
  if(idle)context.window.requestIdleCallback=context.window.setTimeout;
@@ -94,7 +94,7 @@ test('synchronous invalidation rejects in-flight commits and late failure after 
 });
 test('no declarations never displays loading; partial failures remain visible',async()=>{
  const h=harness(),r=h.render({viewConfig:{relations:{},backlinks:{},primaryKeys:{}}});await r.loadBacklinkGridData();await r.loadRelationIndexes({relations:{}});
- assert.ok(h.state.history.every(x=>!Object.values(x).some(v=>v.includes('加载中'))));assert.equal(h.state.reads,0);
+ assert.ok(h.state.history.every(x=>!Object.values(x).includes('loading')));assert.equal(h.state.reads,0);
  const broken=harness({relationBuild:async()=>({relationIndexes:{key:null},relationOptions:{},errors:[{message:'missing source'}]})});await broken.render().loadRelationIndexes(config);assert.match(broken.state.status.relations,/部分加载失败/);assert.equal(broken.state.indexes.key,null);
 });
 test('old performance segment cannot finish a newly started reorder',async()=>{
@@ -105,4 +105,14 @@ test('old performance segment cannot finish a newly started reorder',async()=>{
 test('layout invalidates immediately but dependency computation only runs on its deferred turn',async()=>{
  let builds=0;const h=harness({relationBuild:async()=>{builds++;return {relationIndexes:{},relationOptions:{},errors:[]};}});
  h.context.deferRelationWarmupRef.current=false;const r=h.render();r.relationEffect();assert.equal(builds,0);h.timers.at(-1)();await settle();assert.equal(builds,1);
+});
+
+test('external target loads use the scoped lookup and clear progress on completion',async()=>{
+ const h=harness(),r=h.render();
+ const pending=r.loadRelationIndexes(config);
+ assert.equal(h.state.status.relations,'loading');
+ await pending;
+ assert.equal(h.state.reads,1);
+ assert.equal(h.state.status.relations,'');
+ assert.ok(h.state.indexes['data/a.json:$:target_id'].has('t'));
 });

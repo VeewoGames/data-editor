@@ -1467,10 +1467,14 @@ test("App routes resolved shared view structure into ViewTabs snapshot and page 
   assert.match(iconPickerSource, /await hydratePersistedSharedViewIconPacks\(\)/);
 });
 
-test("relation lookup effect re-runs when table revision changes", async () => {
+test("dependency reads follow lookup inputs, not every table render or projection", async () => {
   const appSource = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
-  assert.match(appSource, /if \(!selectedPath \|\| !model\) \{\s*setRelationIndexes\(\{\}\);\s*setRelationOptions\(\{\}\);\s*return;\s*\}/);
-  assert.match(appSource, /\}, \[viewConfig\.relations, selectedPath, collectionPath, model, activeProjectId, tableRevision\]\);/);
+  const scope = appSource.slice(appSource.indexOf("const dependencyLoadContext ="), appSource.indexOf("const dependencyLoadContextRef ="));
+  assert.match(scope, /dependencyRevision/);
+  assert.doesNotMatch(scope, /tableRevision/);
+  assert.match(appSource, /if \(refreshLookups\) bumpDependencyRevision/);
+  assert.match(appSource, /edit, invalidatesLookups\(fieldName, liveRow\)/);
+  assert.doesNotMatch(appSource, /className="dependency-load-status"/);
 });
 
 test("normalizeUserViewProfile keeps structure draft group icons", async () => {

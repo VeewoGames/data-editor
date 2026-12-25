@@ -22,13 +22,16 @@ export function TextCellTruncationHint({ text, enabled, suppressed, ariaHidden }
   };
 
   useEffect(() => {
+    // Only the hovered cell can show a hint. Avoid forcing layout or
+    // subscribing every visible cell to resize events during table mount.
+    if (!hovered || !enabled || suppressed) return;
     measureTruncation();
     const anchor = anchorRef.current;
     if (!anchor || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measureTruncation);
     observer.observe(anchor);
     return () => observer.disconnect();
-  }, [text, enabled]);
+  }, [text, enabled, suppressed, hovered]);
 
   const eligible = enabled && !suppressed && hovered && truncated && text !== "";
 
@@ -75,10 +78,7 @@ export function TextCellTruncationHint({ text, enabled, suppressed, ariaHidden }
     <>
       <span
         aria-hidden={ariaHidden}
-        onPointerEnter={() => {
-          measureTruncation();
-          setHovered(true);
-        }}
+        onPointerEnter={() => setHovered(true)}
         onPointerLeave={() => setHovered(false)}
         ref={anchorRef}
       >

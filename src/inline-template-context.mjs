@@ -1,10 +1,11 @@
 import { loadFieldWritePolicy } from './field-write-policy.mjs';
+import { referenceOptions } from './inline-references.mjs';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { commandError } from './project-command-snapshot.mjs';
 
 /** Public presentation only: project commands remain server-owned. */
-export async function readInlineTemplateDefinitions(context) {
+export async function readInlineTemplateDefinitions(context,sourcePath) {
   let config;
   try { config=JSON.parse(await readFile(path.join(context.projectRoot,'.data-editor','inline-template-config.json'),'utf8')); }
   catch(error) { if(error.code==='ENOENT') return {version:1,templates:[]}; throw error; }
@@ -24,5 +25,13 @@ export async function readInlineTemplateDefinitions(context) {
       languages:languages.map(({key,label})=>({key,label})),tableLanguage:presentation.tableLanguage??languages[0]?.key??null,
       writePolicies:fieldPolicy.policies.filter(rule=>rule.file===item.file&&rule.collection===item.collection)};
   });
+  const documents=new Map();
+  for(const [index,item] of config.templates.entries()){
+    if(!item.references)continue;
+    templates[index].referenceFiles=[item.file,...item.references.map(ref=>ref.file)];
+    if(item.file!==sourcePath)continue;
+    templates[index].key=item.key;
+    templates[index].references=await referenceOptions(context,item,documents);
+  }
   return {version:1,templates};
 }

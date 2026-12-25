@@ -122,7 +122,8 @@ export type ProjectRegistry = {
   projects: ProjectDefinition[];
 };
 export type PendingDocumentSave = { path: string; root: unknown; documentEtag: string; idempotencyKey?: string };
-export type SaveDocumentResult = { ok: true; documentEtag?: string };
+export type SaveDocumentResult = { ok: true; documentEtag?: string; pendingReferences?:boolean };
+export type ReferenceSave = { edits?:unknown[]; targets:Record<string,Record<string,string>> };
 export type SaveDocumentsResult = {
   ok: boolean;
   savedPaths: string[];
@@ -630,16 +631,19 @@ export async function loadDocumentContracts(projectId: string, path: string) {
   return fetchJson(`/api/document-contracts?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}`);
 }
 
-export async function saveDocument(path: string, root: unknown, projectId?: string | null, documentEtag?: string, idempotencyKey = createSaveIdempotencyKey()): Promise<SaveDocumentResult> {
+export async function saveDocument(path: string, root: unknown, projectId?: string | null, documentEtag?: string, idempotencyKey = createSaveIdempotencyKey(), references?:ReferenceSave): Promise<SaveDocumentResult> {
+  let pendingReferences=false;
   const result = await saveDocumentsWith(
     [{ path, root }],
-    (savePath: string, saveRoot: unknown, contractGate: Record<string, unknown>) => (
-      postDocumentSave(savePath, saveRoot, projectId, contractGate, documentEtag, idempotencyKey)
-    ),
+    async (savePath: string, saveRoot: unknown, contractGate: Record<string, unknown>) => {
+      const receipt=await postDocumentSave(savePath, saveRoot, projectId, contractGate, documentEtag, idempotencyKey, references);
+      pendingReferences=!!receipt.pendingReferences;
+      return receipt;
+    },
     { projectId, loadDocumentContracts },
   );
   if (!result.ok) throw saveDocumentsError(result);
-  return { ok: true, documentEtag: result.documentEtags?.[path] };
+  return { ok: true, documentEtag: result.documentEtags?.[path], ...(pendingReferences?{pendingReferences}:{}) };
 }
 
 function postDocumentSave(
@@ -649,11 +653,14 @@ function postDocumentSave(
   contractGate: Record<string, unknown> = {},
   documentEtag?: string,
   idempotencyKey?: string,
+  references?:ReferenceSave,
 ): Promise<SaveDocumentResult> {
+  const payload=references?.edits ? {referenceEdits:references.edits} : {root};
   return fetchJson("/api/save", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ projectId, path, root, draftPolicyVersion:1, ...(contractGate ?? {}), ...(documentEtag ? { documentEtag } : {}), ...(idempotencyKey ? { idempotencyKey } : {}) }),
+    body: JSON.stringify({ projectId, path, ...payload, ...(references?{referenceVersion:1,referenceTargets:references.targets}:{}),
+      draftPolicyVersion:1, ...(contractGate ?? {}), ...(documentEtag ? { documentEtag } : {}), ...(idempotencyKey ? { idempotencyKey } : {}) }),
   });
 }
 

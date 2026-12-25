@@ -322,6 +322,10 @@ function DataTableComponent(props: DataTableProps) {
   }, [rowIds]);
 
   useEffect(() => {
+    // A new scroll container already starts at the origin. Even assigning
+    // zero to scrollTop would force synchronous layout of every visible cell.
+    const metrics = scrollMetricsRef.current;
+    if (metrics.scrollTop === 0 && metrics.scrollLeft === 0) return;
     setScrollTop(0);
     scrollMetricsRef.current = { scrollTop: 0, scrollLeft: 0, viewportHeight: scrollMetricsRef.current.viewportHeight };
     if (scrollContainerRef.current) {
@@ -335,6 +339,8 @@ function DataTableComponent(props: DataTableProps) {
     restoredScrollContextKeyRef.current = snapshot.scrollRestoreKey;
     const nextScrollTop = snapshot.initialScrollPosition?.scrollTop ?? 0;
     const nextScrollLeft = snapshot.initialScrollPosition?.scrollLeft ?? 0;
+    const metrics = scrollMetricsRef.current;
+    if (metrics.scrollTop === nextScrollTop && metrics.scrollLeft === nextScrollLeft) return;
     scrollMetricsRef.current = {
       scrollTop: nextScrollTop,
       scrollLeft: nextScrollLeft,
@@ -1057,7 +1063,8 @@ function DataTableComponent(props: DataTableProps) {
       scrollMetricsRef.current.viewportHeight = height;
       setViewportHeight(height);
     };
-    measureViewport();
+    // ResizeObserver also delivers the initial size after layout. Reading
+    // clientHeight here forced layout and a second render in the mount task.
     const observer = new ResizeObserver(measureViewport);
     observer.observe(container);
     return () => observer.disconnect();

@@ -1,3 +1,5 @@
+import {ReferenceEditor,ReferenceDisplay} from './ReferenceEditor';
+import {readableReferenceText} from './inline-references.mjs';
 import { TextCellSurface } from '../table/TextCellSurface';
 import { readableTemplateText, literalTemplateSource } from './inline-template-text.mjs';
 import { templateNodes, serializeTemplateNodes, selectionSplitsEffect, templateSelectionSource, templateScopeSelector } from './inline-template-dom.mjs';
@@ -105,13 +107,21 @@ export function InlineTemplateField(props:Props) {
  useEffect(()=>{const adopt=()=>setAdoption(n=>n+1);window.addEventListener('inline-template-generation-adopted',adopt);return()=>window.removeEventListener('inline-template-generation-adopted',adopt);},[]);
  const register:ActiveTextEditorRegistrar=useCallback((handle,previous)=>{if(handle||active.current===previous)active.current=handle;props.register?.(handle,previous);},[props.register]);
  if(!props.definition)return <>{props.fallback}</>;
- const editor=<TemplateEditor refreshRevision={adoption} key={`${props.projectId}:${props.sourcePath}:${props.rowId}:${props.field}:${locale}`} identity={`${props.projectId}:${props.sourcePath}:${props.rowId}:${props.field}:${locale}`} source={String(props.value[locale]??'')} register={register} table={props.table} tableWrapped={props.interaction?.wrapped} onDeactivate={props.interaction?()=>props.interaction!.onDeactivate(props.interaction!.cellId):undefined} label={props.table?`${props.definition?.label??props.field}（${labelFor(locale)}）`:'可读描述'} onChange={source=>props.onChange({...props.value,[locale]:source})}/>;
+ const references=locale===props.definition.tableLanguage ? props.definition.references : undefined;
+ const identity=`${props.projectId}:${props.sourcePath}:${props.rowId}:${props.field}:${locale}`;
+ const source=String(props.value[locale]??'');
+ const hint=references?'输入 @ 搜索引用，或用括号标记关键词':props.definition.references?'保留原文，随正文自动保存':'作者草稿；生成时核对来源';
+ const editor=references?<ReferenceEditor key={identity} identity={identity} scope={JSON.stringify([props.projectId,locale])}
+  source={source} references={references} register={register} table={props.table} wrapped={props.interaction?.wrapped}
+  onDeactivate={props.interaction?()=>props.interaction!.onDeactivate(props.interaction!.cellId):undefined}
+  label={props.table?`${props.definition.label??props.field}（${labelFor(locale)}）`:'可读描述'}
+  onChange={value=>props.onChange({...props.value,[locale]:value})}/>:<TemplateEditor refreshRevision={adoption} key={`${props.projectId}:${props.sourcePath}:${props.rowId}:${props.field}:${locale}`} identity={`${props.projectId}:${props.sourcePath}:${props.rowId}:${props.field}:${locale}`} source={String(props.value[locale]??'')} register={register} table={props.table} tableWrapped={props.interaction?.wrapped} onDeactivate={props.interaction?()=>props.interaction!.onDeactivate(props.interaction!.cellId):undefined} label={props.table?`${props.definition?.label??props.field}（${labelFor(locale)}）`:'可读描述'} onChange={source=>props.onChange({...props.value,[locale]:source})}/>;
  if(props.table&&props.interaction){
-  const text=readableTemplateText(props.value[locale]);
-  return <div title="作者草稿；生成时核对来源" style={{width:'100%'}}><TextCellSurface {...props.interaction} value={text} wrapped={props.interaction.wrapped} onChangeValue={()=>{}} onRegisterActiveEditor={props.register} displayContent={<TemplateDisplay source={String(props.value[locale]??'')} wrapped={props.interaction.wrapped}/>} editorContent={<div className={`table-text-cell-editor editable-cell cell-display cell-text-content ${props.interaction.wrapped?'cell-text-wrap':''}`} data-cell-role="editor" onClick={event=>event.stopPropagation()} onMouseDown={event=>event.stopPropagation()} onPointerDown={event=>event.stopPropagation()}>{editor}</div>}/></div>;
+  const text=references?readableReferenceText(source,references):readableTemplateText(props.value[locale]);
+  return <div title={hint} style={{width:'100%'}}><TextCellSurface {...props.interaction} value={text} wrapped={props.interaction.wrapped} onChangeValue={()=>{}} onRegisterActiveEditor={props.register} displayContent={references?<ReferenceDisplay references={references} source={source} wrapped={props.interaction.wrapped}/>:<TemplateDisplay source={String(props.value[locale]??'')} wrapped={props.interaction.wrapped}/>} editorContent={<div className={`table-text-cell-editor editable-cell cell-display cell-text-content ${props.interaction.wrapped?'cell-text-wrap':''}`} data-cell-role="editor" onClick={event=>event.stopPropagation()} onMouseDown={event=>event.stopPropagation()} onPointerDown={event=>event.stopPropagation()}>{editor}</div>}/></div>;
  }
  return <div data-inline-template-field={props.field}>
-  <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:6}}>作者草稿；生成时核对来源</div>
+  <div style={{fontSize:12,color:'var(--text-muted)',marginBottom:6}}>{hint}</div>
   {!props.table&&locales.length>1?<div role="tablist" aria-label="描述语言" style={{display:'flex',gap:8,marginBottom:8}}>{locales.map(key=><button type="button" role="tab" aria-selected={locale===key} key={key} onClick={()=>{active.current?.flushDraft();setSelected(key);}}>{labelFor(key)}</button>)}</div>:null}
   {editor}
  </div>;

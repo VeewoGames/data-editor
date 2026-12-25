@@ -1,7 +1,33 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildDocumentModel } from "../src/document-model.mjs";
-import { buildRelationLookupState } from "../src/model/relation-lookup.mjs";
+import { buildRelationLookupState, buildLookupInvalidation } from "../src/model/relation-lookup.mjs";
+
+// @purpose Ordinary draft commits must not restart unrelated lookup reads.
+// @expect Only inputs to the lookup, maintenance and row identity require a refresh.
+test("field edits distinguish row content from lookup inputs", () => {
+  const file = "data/items.json";
+  const source = file + ":records:";
+  const incoming = {targetFile:file,targetCollection:"records",targetKey:"code"};
+  const config = {
+    primaryKeys:{[file+":records"]:"id"},
+    relations:{
+      [source+"category"]:{targetFile:"data/types.json",targetCollection:"records",targetKey:"type"},
+      "data/other.json:records:link":incoming,
+    },
+    documentFields:{[source+"manual"]:{enabled:true}},
+  };
+  const model = {draftPolicies:{records:{flag:"draft",key:"uid"}}};
+  const check = buildLookupInvalidation(file,"records",config,model);
+  for(const field of ["body","category","type","name","anything_name"]) assert.equal(check(field),false,field);
+  for(const field of ["id","code","draft","uid","manual",undefined]) assert.equal(check(field),true,field);
+  config.relations[source+"nested.*.target"] = {...incoming,titleFields:["display","*_name"]};
+  const self = buildLookupInvalidation(file,"records",config,model);
+  const row = {first:1,body:"text"};
+  for(const field of ["display","name","title","first","unit_name","nested"]) assert.equal(self(field,row),true,field);
+  assert.equal(self("body",row),false);
+  assert.equal(buildLookupInvalidation(file,"$",config,{rootKeyField:"key"})("key"),true);
+});
 
 test("buildRelationLookupState reuses the active model for same-file relations", async () => {
   const activeModel = buildDocumentModel([

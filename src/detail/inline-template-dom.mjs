@@ -1,4 +1,54 @@
 import {keywordSourceFromDisplay,balancedTemplateScopes} from './inline-template-text.mjs';
+import {encodeReferenceText, referenceInputs, referenceParts} from './inline-references.mjs';
+
+export function referenceNodes(source, directory) {
+ const root = document.createDocumentFragment();
+ for (const part of referenceParts(source, directory)) {
+  if (part.raw) {
+   const chip = document.createElement('span');
+   chip.contentEditable = 'false';
+   chip.dataset.referenceSource = part.raw;
+   chip.dataset.referenceState = part.state;
+   chip.title = part.title;
+   chip.textContent = part.text;
+   if (part.id) {
+    if (part.mode) {
+     chip.dataset.templateKeyword = part.id;
+     chip.dataset.templateKeywordMode = part.mode;
+    } else {
+     chip.dataset.templateLink = part.id;
+     chip.dataset.templateLinkType = part.type;
+    }
+   }
+   root.append(chip);
+   continue;
+  }
+  let offset = 0;
+  for (const input of referenceInputs(part.text,directory)) {
+   if (offset < input.start) root.append(part.text.slice(offset,input.start));
+   const draft = document.createElement('span');
+   if (input.choices.length>1) draft.contentEditable = 'false';
+   draft.dataset.referenceState = input.state;
+   draft.title = input.title;
+   draft.textContent = input.raw;
+   root.append(draft);
+   offset = input.end;
+  }
+  if (offset < part.text.length) root.append(part.text.slice(offset));
+ }
+ return root;
+}
+
+export function serializeReferenceNodes(root) {
+ const walk = node => {
+  if (node.nodeType === Node.TEXT_NODE) return encodeReferenceText(node.textContent ?? '');
+  if (!(node instanceof HTMLElement)) return '';
+  if (node.dataset.referenceSource) return node.dataset.referenceSource;
+  if (node.tagName === 'BR') return '\n';
+  return (node.tagName === 'DIV' ? '\n' : '') + Array.from(node.childNodes).map(walk).join('');
+ };
+ return Array.from(root.childNodes).map(walk).join('');
+}
 
 const escape=text=>String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const decode=text=>text.replace(/&(amp|lt|gt|quot);/g,(_,key)=>({amp:'&',lt:'<',gt:'>',quot:'"'})[key]);
@@ -33,6 +83,7 @@ export function templateNodes(source){
 }
 
 export function serializeTemplateNodes(root){
+ if (root.hasAttribute?.('data-reference-editor')) return serializeReferenceNodes(root);
  const walk=node=>{
   if(node.nodeType===Node.TEXT_NODE)return node.textContent??'';
   if(!(node instanceof HTMLElement))return '';

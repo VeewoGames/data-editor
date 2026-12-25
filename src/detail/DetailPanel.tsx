@@ -228,13 +228,16 @@ export function DetailPanel({
     ghostHeight: number;
   } | null>(null);
 
+  const lastOpenedRow = useRef(rowId);
   useEffect(() => {
+    if (!open || lastOpenedRow.current === rowId) return;
+    lastOpenedRow.current = rowId;
     panelRef.current?.scrollTo({ top: 0 });
     nestedPanelRef.current?.scrollTo({ top: 0 });
-  }, [rowId]);
+  }, [rowId, open]);
 
   useEffect(() => {
-    setNestedStack([]);
+    setNestedStack(stack => stack.length ? [] : stack);
   }, [rowId, open]);
 
   useEffect(() => {

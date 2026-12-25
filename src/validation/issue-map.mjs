@@ -2,6 +2,20 @@ import { buildCollectionKey } from "../model/primary-key-candidate.mjs";
 import { buildRelationKey } from "../model/relation-path.mjs";
 import { validateRelationValue, validateRequired, validateUnique } from "../validation.mjs";
 
+// Keys use the same dotted path and array wildcard as buildRelationKey.
+// Only prefixes of declared relations can contain more relations.
+function nestedRelationPrefixes(relations, sourcePath, collectionPath) {
+  const base = buildRelationKey({ sourceFile: sourcePath, sourceCollection: collectionPath, fieldPath: [] });
+  const prefixes = new Set();
+  for (const key of Object.keys(relations)) {
+    if (!key.startsWith(base)) continue;
+    for (let i = key.indexOf(".", base.length); i >= 0; i = key.indexOf(".", i + 1)) {
+      prefixes.add(key.slice(0, i));
+    }
+  }
+  return prefixes;
+}
+
 export function buildValidationIssueMap({
   rows,
   collectionStore,
@@ -12,7 +26,9 @@ export function buildValidationIssueMap({
   collectionPath,
 }) {
   const result = {};
-  const fields = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  const prefixes = nestedRelationPrefixes(validationConfig.relations, sourcePath, collectionPath);
+  const fields = new Set();
+  for (const row of rows) for (const field of Object.keys(row)) fields.add(field);
   for (const field of fields) {
     Object.assign(result, buildFieldIssueLookup({
       rows,
@@ -23,6 +39,7 @@ export function buildValidationIssueMap({
       sourcePath,
       collectionPath,
       fieldName: field,
+      prefixes,
     }));
   }
   return result;
@@ -224,11 +241,15 @@ function buildFieldIssueLookup({
   collectionPath,
   fieldName,
   rowIndexes = null,
+  prefixes = nestedRelationPrefixes(validationConfig.relations, sourcePath, collectionPath),
 }) {
   const result = {};
+  const relationKey = buildRelationKey({ sourceFile: sourcePath, sourceCollection: collectionPath, fieldPath: [fieldName] });
   const primaryKey = validationConfig.draftPolicy?.key ?? validationConfig.primaryKeys[buildCollectionKey(sourcePath, collectionPath)] ?? null;
   const isPrimaryKey = fieldName === primaryKey;
   const policy = validationConfig.draftPolicy;
+  if (!isPrimaryKey && fieldName !== policy?.enabled && !fieldConfig.displayTypes[fieldName]
+      && !validationConfig.relations[relationKey] && !prefixes.has(relationKey)) return result;
   const visible = policy ? rows.map(r=>r?.[policy.flag]===true ? null : r) : rows;
   const published = policy && isPrimaryKey ? new Set(visible.map(r=>r?.[fieldName]).filter(Boolean)) : null;
   const duplicateIssues = new Map(
@@ -249,16 +270,15 @@ function buildFieldIssueLookup({
       continue;
     }
     const nextIssue = buildFieldIssue({
+      relationKey,
+      prefixes,
       row,
-      rowIndex,
       fieldName,
       isPrimaryKey,
       duplicateIssue: duplicateIssues.get(rowIndex) ?? null,
       fieldConfig,
       relationIndexes,
       relationConfigs: validationConfig.relations,
-      sourcePath,
-      collectionPath,
     });
     if (nextIssue) result[issueKey] = nextIssue;
   }
@@ -266,6 +286,8 @@ function buildFieldIssueLookup({
 }
 
 function buildFieldIssue({
+  relationKey,
+  prefixes,
   row,
   fieldName,
   isPrimaryKey,
@@ -273,8 +295,6 @@ function buildFieldIssue({
   fieldConfig,
   relationIndexes,
   relationConfigs,
-  sourcePath,
-  collectionPath,
 }) {
   let issue = duplicateIssue;
   const required = validateRequired(row[fieldName], fieldName, { required: isPrimaryKey });
@@ -283,82 +303,32 @@ function buildFieldIssue({
   if (displayType && !fieldConfig.isCompatible(displayType, row[fieldName])) {
     issue = { severity: "error", message: `当前值不能用 ${displayType} 显示` };
   }
-  const relationIssue = validateRelationAtPath({
-    pathParts: [fieldName],
-    value: row[fieldName],
-    relationIndexes,
-    relationConfigs,
-    sourcePath,
-    collectionPath,
-  });
-  if (relationIssue && !issue) issue = relationIssue;
-  for (const nestedIssue of collectNestedRelationIssues({
-    value: row[fieldName],
-    path: [fieldName],
-    relationIndexes,
-    relationConfigs,
-    sourcePath,
-    collectionPath,
-  })) {
-    if (!issue) issue = nestedIssue;
-  }
-  return issue;
+  return issue ?? firstRelationIssue(row[fieldName], relationKey, relationIndexes, relationConfigs, prefixes);
 }
 
-function collectNestedRelationIssues({
-  value,
-  path,
-  relationIndexes,
-  relationConfigs,
-  sourcePath,
-  collectionPath,
-}) {
-  const issues = [];
+function firstRelationIssue(value, key, indexes, configs, prefixes, checkValue = true) {
+  if (checkValue && configs[key]) {
+    const issue = validateRelationAtPath(key, value, indexes, configs);
+    if (issue) return issue;
+  }
+  if (!prefixes.has(key) || !value || typeof value !== "object") return null;
   if (Array.isArray(value)) {
-    value.forEach((item, index) => {
-      issues.push(...collectNestedRelationIssues({
-        value: item,
-        path: [...path, index],
-        relationIndexes,
-        relationConfigs,
-        sourcePath,
-        collectionPath,
-      }));
-    });
-  } else if (value && typeof value === "object") {
-    for (const [key, nested] of Object.entries(value)) {
-      const nestedPath = [...path, key];
-      const issue = validateRelationAtPath({
-        pathParts: nestedPath,
-        value: nested,
-        relationIndexes,
-        relationConfigs,
-        sourcePath,
-        collectionPath,
-      });
-      if (issue) issues.push(issue);
-      issues.push(...collectNestedRelationIssues({
-        value: nested,
-        path: nestedPath,
-        relationIndexes,
-        relationConfigs,
-        sourcePath,
-        collectionPath,
-      }));
+    for (const item of value) {
+      const issue = firstRelationIssue(item, key + ".*", indexes, configs, prefixes, false);
+      if (issue) return issue;
+    }
+  } else {
+    for (const field of Object.keys(value)) {
+      const child = key + "." + field;
+      if (!configs[child] && !prefixes.has(child)) continue;
+      const issue = firstRelationIssue(value[field], child, indexes, configs, prefixes);
+      if (issue) return issue;
     }
   }
-  return issues;
+  return null;
 }
 
-function validateRelationAtPath({
-  pathParts,
-  value,
-  relationIndexes,
-  relationConfigs,
-  sourcePath,
-  collectionPath,
-}) {
-  const relationKey = buildRelationKey({ sourceFile: sourcePath, sourceCollection: collectionPath, fieldPath: pathParts });
+function validateRelationAtPath(relationKey, value, relationIndexes, relationConfigs) {
   const config = relationConfigs[relationKey];
   if (!config) return null;
   const index = relationIndexes[relationKey];

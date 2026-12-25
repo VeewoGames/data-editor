@@ -37,3 +37,13 @@ test("App restores shared-view URLs from their project owner without changing th
   assert.match(appSource, /rewriteToCurrent: true, resolvedViewId: activeViewLayoutId/);
   assert.match(appSource, /window\.history\.replaceState\(null, "", url\.toString\(\)\)/);
 });
+
+// -- @purpose Keep the requested table through asynchronous path migration checks.
+// -- @expect Resolving the URL on first render cannot fall back to the previous table.
+test("workspace restoration keeps a single link target across the first render", async () => {
+  const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
+  const load = app.slice(app.indexOf("async function reloadProjectWorkspace("), app.indexOf("function resetWorkspaceState("));
+  assert.equal(load.match(/pendingSharedViewUrlLocationRef\.current/g)?.length, 1);
+  assert.ok(load.indexOf("pendingSharedViewUrlLocationRef.current") < load.indexOf("await openDocumentAt("));
+  assert.match(load, /openRequestRef\.current\s*===\s*migrationOpenRequest/);
+});

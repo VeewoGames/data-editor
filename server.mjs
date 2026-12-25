@@ -8,6 +8,7 @@ import { inspectPublicationWindow } from './src/publication-window-state.mjs';
 import { readGeneratedFields, assertNoGeneratedFieldInjection } from "./src/generated-fields-service.mjs";
 import { loadFieldWritePolicy, assertOrdinarySaveFieldPolicy, ordinarySaveBlockingRuns } from "./src/field-write-policy.mjs";
 import { readInlineTemplateDefinitions } from "./src/inline-template-context.mjs";
+import {referenceRules,withReferenceCommit,referencePatchText,mixedReferenceText,referenceDocumentText,checkReferences} from './src/inline-references.mjs';
 import { createProjectProcessService } from "./src/project-process-service.mjs";
 import { assertProjectProcessHttpSource } from "./src/project-process-http.mjs";
 import http from "node:http";
@@ -206,7 +207,7 @@ async function handleHttp(req, res) {
     }
     if (url.pathname === "/api/projects" && req.method === "GET") return sendJson(res, await loadProjectRegistry(registryOptions));
     if (url.pathname === "/api/field-write-policy" && req.method === "GET") return sendJson(res, await loadFieldWritePolicy(await projectContextForUrl(url)), 200, { "cache-control": "no-store" });
-    if (url.pathname === "/api/inline-template-definitions" && req.method === "GET") return sendJson(res, await readInlineTemplateDefinitions(await projectContextForUrl(url)), 200, { "cache-control": "no-store" });
+    if (url.pathname === "/api/inline-template-definitions" && req.method === "GET") return sendJson(res, await readInlineTemplateDefinitions(await projectContextForUrl(url),url.searchParams.get("file")), 200, { "cache-control": "no-store" });
     if (url.pathname === "/api/project-capabilities" && req.method === "GET") return await handleProjectCapabilities(url, res);
     if (url.pathname === "/api/project-processes" && req.method === "GET") {await projectContextForUrl(url);return sendJson(res, await projectProcessService.list(url.searchParams.get("projectId")), 200, { "cache-control": "no-store" });}
     if (["/api/project-processes/control", "/api/project-processes/authorize"].includes(url.pathname) && req.method === "POST") {
@@ -357,8 +358,7 @@ async function prepareProject(project) {
 
 async function handleGeneratedFields(url, res) {
   const context = await projectContextForUrl(url);
-  const registry = await loadProjectRegistry(registryOptions);
-  const project = registry.projects.find((item) => item.id === context.projectId);
+  const project = context.registryProject;
   const sourcePath = url.searchParams.get("path"); const collection = url.searchParams.get("collection");
   if (!sourcePath || !collection || !url.searchParams.get("projectId")) throw Object.assign(new Error("Missing generated field scope"), { status: 400 });
   const state = await projectCapabilityRegistry.read(project);
@@ -385,52 +385,36 @@ async function handleDocument(url, res) {
 
 import {draftPolicies,admitDraftWrite,draftReviewer} from "./src/draft-policy.mjs";
 async function handleProjectCapabilities(url, res) {
-  await projectContextForUrl(url);
-  const registry = await loadProjectRegistry(registryOptions);
-  const requestedProjectId = typeof url.searchParams.get("projectId") === "string" ? url.searchParams.get("projectId").trim() : "";
-  const projectId = requestedProjectId || registry.activeProjectId;
-  const project = registry.projects.find((candidate) => candidate.id === projectId);
-  if (!project) throw new Error(projectId ? `Unknown project: ${projectId}` : "No active project is configured.");
+  const { registryProject: project } = await projectContextForUrl(url);
   sendJson(res, await projectCapabilityRegistry.read(project), 200, { "cache-control": "no-cache" });
 }
 
 async function handleNestedSchemaCapabilities(url, res) {
-  await projectContextForUrl(url);
-  const registry = await loadProjectRegistry(registryOptions);
-  const projectId = String(url.searchParams.get("projectId") ?? "").trim() || registry.activeProjectId;
-  const project = registry.projects.find((candidate) => candidate.id === projectId);
-  if (!project) throw new Error(projectId ? `Unknown project: ${projectId}` : "No active project is configured.");
-  const state = await projectCapabilityRegistry.read(project);
-  if (state.status !== "active") return sendJson(res, { projectId: project.id, generation: state.generation, bindings: [] }, 200, { "cache-control": "no-cache" });
-  const bindings = await Promise.all(state.bindings.nestedSchemas.map(async (binding) => {
-    let definition;
-    try {
-      const resource = JSON.parse(await readFile(resolveInsideRoot(project.root, binding.manifest), "utf8"));
-      definition = resource?.schemas?.[binding.id] ?? resource;
-    } catch (error) {
-      throw Object.assign(new Error(`Nested schema capability is unreadable: ${binding.manifest}`), { code: "NESTED_SCHEMA_CAPABILITY_INVALID", status: 409, details: { bindingId: binding.id } });
-    }
-    return { id: binding.id, match: binding.match, definition };
-  }));
-  sendJson(res, { projectId: project.id, generation: state.generation, bindings }, 200, { "cache-control": "no-cache" });
+  const { registryProject: project } = await projectContextForUrl(url);
+  sendJson(res, await projectCapabilityRegistry.readNestedSchemas(project), 200, { "cache-control": "no-cache" });
 }
 
 async function resolveApplicableDocumentContracts(projectContext, documentPath, root, format) {
-  const registry = await loadProjectRegistry(registryOptions);
-  const project = registry.projects.find((candidate) => candidate.id === projectContext.projectId);
+  const readOnly = projectContext.capabilityRegistryOptions?.readOnly;
+  const project = readOnly && projectContext.registryProject
+    ? projectContext.registryProject
+    : (await loadProjectRegistry(registryOptions)).projects.find((candidate) => candidate.id === projectContext.projectId);
   if (!project) throw new Error(`Unknown project: ${projectContext.projectId}`);
-  const capabilityState = await (projectContext.capabilityRegistryOptions?.readOnly ? projectCapabilityRegistry.read(project) : projectCapabilityRegistry.resolve(project));
-  if (capabilityState.status === "generic_absent") return { state: capabilityState, contracts: [] };
-  if (capabilityState.status !== "active") {
-    return { state: capabilityState, contracts: [], error: new DocumentSaveError("DOCUMENT_CONTRACT_CAPABILITY_UNAVAILABLE", "项目 capability 状态不可用于安全保存。", "path", { status: 409, details: capabilityState.error ?? null }) };
-  }
   const virtualPath = normalizeDataFileVirtualPath(projectContext, documentPath);
   const separator = virtualPath.indexOf("/");
   const dataSourceId = virtualPath.slice(0, separator);
   const innerPath = virtualPath.slice(separator + 1);
+  const resources = readOnly ? new Map() : undefined;
+  const capabilityState = await (readOnly
+    ? projectCapabilityRegistry.read(project, { dataSourceId, path: innerPath, resources })
+    : projectCapabilityRegistry.resolve(project));
+  if (capabilityState.status === "generic_absent") return { state: capabilityState, contracts: [] };
+  if (capabilityState.status !== "active") {
+    return { state: capabilityState, contracts: [], error: new DocumentSaveError("DOCUMENT_CONTRACT_CAPABILITY_UNAVAILABLE", "项目 capability 状态不可用于安全保存。", "path", { status: 409, details: capabilityState.error ?? null }) };
+  }
   const bindings = findCapabilityBindings(capabilityState, { engine: "document-contract-v1", dataSourceId, path: innerPath })
     .sort((left, right) => String(left.id).localeCompare(String(right.id)));
-  const contracts = await Promise.all(bindings.map(async (binding) => ({ binding, loaded: await loadDocumentContract(projectContext.projectRoot, binding) })));
+  const contracts = await Promise.all(bindings.map(async (binding) => ({ binding, loaded: await loadDocumentContract(projectContext.projectRoot, binding, resources) })));
   return { state: capabilityState, contracts };
 }
 
@@ -456,10 +440,17 @@ async function handleSave(req, res) {
     const projectContext = await projectContextForId(body.projectId);
     const ext = path.extname(body.path).toLowerCase();
     if (![".json", ".csv"].includes(ext)) throw new Error(`Unsupported save extension: ${ext}`);
-    const text = ext === ".csv" ? serializeCsv(body.root) : serializeJson(body.root);
-    const requestDigest = sha256(JSON.stringify({ path: body.path, documentEtag: body.documentEtag, text }));
+    const rules=await referenceRules(projectContext);
+    if(rules.length) body.path=normalizeDataFileVirtualPath(projectContext,body.path);
+    const sourceRules=rules.filter(rule=>rule.file===body.path);
+    const incremental=body.referenceEdits!==undefined;
+    if(incremental && (!sourceRules.length || body.root!==undefined || !body.documentEtag))
+      throw new DocumentSaveError("INVALID_REFERENCE_PATCH","正文变更需匹配声明和文档版本","referenceEdits");
+    let text = incremental ? null : ext === ".csv" ? serializeCsv(body.root) :
+      sourceRules.length ? referenceDocumentText(body.root) : serializeJson(body.root);
+    const requestDigest = sha256(JSON.stringify({ path: body.path, documentEtag: body.documentEtag, text, referenceEdits:body.referenceEdits }));
     const idempotencyKey = resolveDocumentSaveIdempotencyKey(body.idempotencyKey, requestDigest);
-    await documentCommitCoordinator.withCommit({ projectContext, sourcePath: body.path }, async (identity) => {
+    await withReferenceCommit(documentCommitCoordinator,projectContext,body.path,rules,async (identity) => {
       const active = await findActiveEntryActionRuns(projectContext, body.path);
       const blockingRuns = await ordinarySaveBlockingRuns(projectContext, active.runs);
       if (blockingRuns.length > 0) {
@@ -487,6 +478,15 @@ async function handleSave(req, res) {
         }
       }
       const currentText = await readTextFile(projectContext, body.path);
+      if(incremental){
+        if(!existing) assertDocumentEtagUnchanged(body.documentEtag,currentText);
+        text=referencePatchText(currentText,sourceRules,body.referenceEdits);
+        body.root=parseJson(text).data;
+      } else if(sourceRules.length) {
+        text=mixedReferenceText(currentText,body.root,sourceRules);
+      }
+      const pending=rules.length>0 && ext===".json" &&
+        await checkReferences(projectContext,rules,body.path,body.root,parseJson(currentText).data,body.referenceVersion,body.referenceTargets);
       await assertOrdinarySaveFieldPolicy({ context: projectContext, sourcePath: body.path, beforeRoot: ext === ".csv" ? parseCsv(currentText) : parseJson(currentText).data, afterRoot: body.root });
       const documentContracts = await resolveApplicableDocumentContracts(projectContext, body.path, body.root, ext.slice(1));
       if (documentContracts.error) throw documentContracts.error;
@@ -529,10 +529,10 @@ async function handleSave(req, res) {
         },
       });
       });
-      sendJson(res, { ok: true, documentEtag: documentEtag(text) });
+      sendJson(res, { ok: true, documentEtag: documentEtag(text), ...(pending?{pendingReferences:true}:{}) });
     });
   } catch (error) {
-    if (!(error instanceof DocumentSaveError) && !(error instanceof DocumentContractError) && !error?.code?.startsWith("FIELD_WRITE_POLICY_")) throw error;
+    if (!(error instanceof DocumentSaveError) && !(error instanceof DocumentContractError) && !error?.code?.startsWith("INLINE_REFERENCE_") && !error?.code?.startsWith("FIELD_WRITE_POLICY_")) throw error;
     sendJson(res, {
       error: error.message,
       code: error.code,
@@ -1185,7 +1185,7 @@ async function projectContextForUrl(url) {
   // endpoint; it is neither a prerequisite nor an authority permit for a GET.
   checkReadRequest();
   const context=contextForProject(project);
-  return {...context,capabilityRegistryOptions:{...registryOptions,readOnly:true}};
+  return {...context,registryProject:project,capabilityRegistryOptions:{...registryOptions,readOnly:true}};
 }
 
 async function projectContextForId(projectId) {

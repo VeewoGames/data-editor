@@ -16,15 +16,15 @@ export class DocumentContractError extends Error {
 }
 
 /** Loads only the JSON contract declared by an active document-contract-v1 binding. */
-export async function loadDocumentContract(projectRoot, binding) {
+export async function loadDocumentContract(projectRoot, binding, validatedResources) {
   const contractPath = path.resolve(projectRoot, binding.contract);
   const schemaPath = path.resolve(projectRoot, binding.contractSchema);
-  const [contractBytes, schemaBytes] = await Promise.all([
-    required(contractPath, "DOCUMENT_CONTRACT_MISSING", "Document contract is missing."),
-    required(schemaPath, "DOCUMENT_CONTRACT_SCHEMA_MISSING", "Document contract schema is missing."),
+  const [contractResource, schemaResource] = await Promise.all([
+    validatedResources?.get(contractPath) ?? required(contractPath, "DOCUMENT_CONTRACT", "Document contract"),
+    validatedResources?.get(schemaPath) ?? required(schemaPath, "DOCUMENT_CONTRACT_SCHEMA", "Document contract schema"),
   ]);
-  const contract = parse(contractBytes, "DOCUMENT_CONTRACT_INVALID_JSON", "Document contract contains invalid JSON.");
-  const schema = parse(schemaBytes, "DOCUMENT_CONTRACT_SCHEMA_INVALID_JSON", "Document contract schema contains invalid JSON.");
+  const { bytes: contractBytes, value: contract } = contractResource;
+  const schema = schemaResource.value;
   try {
     const validate = new Ajv2020({ allErrors: true, strict: true }).compile(schema);
     if (!validate(contract)) throw new DocumentContractError("DOCUMENT_CONTRACT_SCHEMA_INVALID", "Document contract does not satisfy its schema.", { details: validate.errors ?? [] });
@@ -44,15 +44,13 @@ export async function loadDocumentContract(projectRoot, binding) {
   return { contract, compiled, version: contract.contract_version, contractDigest, etag: `"${contractDigest}"` };
 }
 
-async function required(filePath, code, message) {
-  try { return await readFile(filePath); }
+async function required(filePath, code, label) {
+  let bytes;
+  try { bytes = await readFile(filePath); }
   catch (error) {
-    if (error?.code === "ENOENT") throw new DocumentContractError(code, message, { status: 409, details: { filePath } });
+    if (error?.code === "ENOENT") throw new DocumentContractError(code + "_MISSING", label + " is missing.", { status: 409, details: { filePath } });
     throw error;
   }
-}
-
-function parse(bytes, code, message) {
-  try { return JSON.parse(bytes); }
-  catch { throw new DocumentContractError(code, message, { status: 409 }); }
+  try { return { bytes, value: JSON.parse(bytes) }; }
+  catch { throw new DocumentContractError(code + "_INVALID_JSON", label + " contains invalid JSON.", { status: 409 }); }
 }

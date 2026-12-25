@@ -20,7 +20,7 @@ export const documentContractGrammarSchema = Object.freeze({
   $defs: {
     collection: {
       type: "object", additionalProperties: false, required: ["path", "entryKind", "allowMissing"],
-      properties: { path: { type: "string", minLength: 1, maxLength: 128 }, entryKind: { enum: ["array", "object"] }, allowMissing: { type: "boolean" }, draftPolicy: {
+      properties: { path: { type: "string", minLength: 1, maxLength: 128 }, entryKind: { enum: ["array", "object"] }, allowMissing: { type: "boolean" }, inlineReferenceLimit: { const: 5000 }, draftPolicy: {
         type:"object", additionalProperties:false, required:["flag","key"],
         properties:Object.fromEntries(["key","flag","enabled"].map(name=>[name,{type:"string",pattern:"^[a-zA-Z][a-zA-Z0-9_]{0,63}$"}])),
       }, uniqueBy: { type: "string", minLength: 1, maxLength: 128 }, uniqueIssue: { $ref: "#/$defs/issue" } },
